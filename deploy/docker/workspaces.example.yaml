@@ -1,0 +1,21 @@
+# Copy to workspaces.yaml (git-ignored) and edit. One entry per context you
+# want in the switcher; `db` and `namespace` are only where it opens, and both
+# stay switchable in the UI.
+#
+# Several entries may share one Redis endpoint, which gives each namespace a
+# friendly name. Credentials come from .env as ${VAR} references.
+workspaces:
+  - name: app-prod
+    redis: ${REDIS_URL}
+    namespace: MYAPP-PROD
+
+  - name: app-dev
+    redis: ${REDIS_URL}
+    namespace: MYAPP-DEV
+
+  # A second Redis endpoint:
+  # - name: staging
+  #   redis: staging-redis.internal:6379
+  #   password: ${STAGING_REDIS_PASSWORD}
+  #   db: 1
+  #   namespace: MYAPP-STAGE

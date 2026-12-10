@@ -6,42 +6,49 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
-	"time"
+	"syscall"
 
 	"github.com/LarnTechKe/work/webui"
-	"github.com/gomodule/redigo/redis"
 )
 
+const defaultNamespace = "work"
+
 var (
+	configPath     = flag.String("config", "", "path to a workspace config file (.yaml, .yml or .json); overrides -redis/-database/-ns")
 	redisAddr      = flag.String("redis", ":6379", "redis address (host:port or redis://:pass@host:port)")
-	redisDatabase  = flag.String("database", "0", "redis database (ignored for redis:// URLs)")
-	redisNamespace = flag.String("ns", "work", "redis namespace")
+	redisPassword  = flag.String("redis-password", "", "redis password (ignored for redis:// URLs, which carry their own)")
+	redisDatabase  = flag.String("database", "0", "redis database the UI opens on; 0 defers to a database named in a redis:// URL path")
+	redisNamespace = flag.String("ns", defaultNamespace, "redis namespace the UI opens on")
 	webHostPort    = flag.String("listen", ":5040", "hostport to listen for HTTP JSON API")
 )
 
 func main() {
 	flag.Parse()
 
-	fmt.Println("Starting workwebui:")
-	fmt.Println("redis = ", *redisAddr)
-	fmt.Println("database = ", *redisDatabase)
-	fmt.Println("namespace = ", *redisNamespace)
-	fmt.Println("listen = ", *webHostPort)
-
-	database, err := strconv.Atoi(*redisDatabase)
+	workspaces, err := loadWorkspaces()
 	if err != nil {
-		fmt.Printf("Error: %v is not a valid database value", *redisDatabase)
-		return
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
 	}
 
-	pool := newPool(*redisAddr, database)
+	fmt.Println("Starting workwebui:")
+	fmt.Println("listen = ", *webHostPort)
+	for _, ws := range workspaces {
+		fmt.Printf("workspace %q = %s db %d, namespace %q\n",
+			ws.Name, webui.RedactAddress(ws.Addr), ws.DefaultDB(), ws.Namespace)
+	}
 
-	server := webui.NewServer(*redisNamespace, pool, *webHostPort)
+	server, err := webui.NewServerWithWorkspaces(workspaces, *webHostPort)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+
 	server.Start()
 
 	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
+	// SIGTERM is what docker stop and Kubernetes send.
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 
 	<-c
 
@@ -50,29 +57,24 @@ func main() {
 	fmt.Println("\nQuitting...")
 }
 
-func newPool(addr string, database int) *redis.Pool {
-	isURL := strings.HasPrefix(addr, "redis://") || strings.HasPrefix(addr, "rediss://")
-
-	return &redis.Pool{
-		MaxActive:   3,
-		MaxIdle:     3,
-		IdleTimeout: 240 * time.Second,
-		Dial: func() (redis.Conn, error) {
-			if isURL {
-				return redis.DialURL(addr)
-			}
-			conn, err := redis.Dial("tcp", addr)
-			if err != nil {
-				return nil, err
-			}
-			if database != 0 {
-				if _, err := conn.Do("SELECT", database); err != nil {
-					conn.Close()
-					return nil, err
-				}
-			}
-			return conn, nil
-		},
-		Wait: true,
+// loadWorkspaces builds the workspace list from -config, falling back to the
+// single workspace described by the individual flags.
+func loadWorkspaces() ([]webui.Workspace, error) {
+	if *configPath != "" {
+		warnConfigPermissions(*configPath)
+		return loadConfig(*configPath)
 	}
+
+	database, err := strconv.Atoi(*redisDatabase)
+	if err != nil {
+		return nil, fmt.Errorf("%v is not a valid database value", *redisDatabase)
+	}
+
+	return []webui.Workspace{{
+		Name:      "default",
+		Addr:      *redisAddr,
+		Password:  *redisPassword,
+		DB:        database,
+		Namespace: *redisNamespace,
+	}}, nil
 }

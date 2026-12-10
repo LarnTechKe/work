@@ -132,3 +132,36 @@ export interface EnqueueRequest {
     base_delay: number
   }
 }
+
+/** A Redis endpoint the UI can browse, as configured on the server. */
+export interface WorkspaceInfo {
+  name: string
+  /** Endpoint address with any password redacted. */
+  address: string
+  db: number
+  namespace: string
+  /**
+   * False when the server was given a pre-built pool, which pins it to one
+   * database.
+   */
+  db_switchable: boolean
+}
+
+export interface ContextsResponse {
+  workspaces: WorkspaceInfo[]
+}
+
+/** One database on an endpoint, with its key count from INFO keyspace. */
+export interface DatabaseInfo {
+  db: number
+  keys: number
+  expires: number
+}
+
+/** The (workspace, database, namespace) triple all API calls are scoped to. */
+export interface WorkContext {
+  workspace: string
+  db: number
+  /** Empty means "use the workspace's configured namespace". */
+  namespace: string
+}

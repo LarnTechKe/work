@@ -26,3 +26,10 @@ contracts/*
 ._*
 docs/
 choice__del
+
+# Web UI workspace config: may name real hosts or hold inline credentials.
+# The committed example uses ${ENV_VAR} references and stays tracked.
+workspaces.yaml
+workspaces.yml
+workspaces.local.*
+!workspaces.example.yaml

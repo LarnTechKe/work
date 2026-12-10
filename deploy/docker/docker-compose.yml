@@ -1,0 +1,29 @@
+# workwebui with a workspace config file.
+#
+#   cp workspaces.example.yaml workspaces.yaml   # list your Redis endpoints
+#   cp .env.example .env                         # put the credentials here
+#   docker compose up -d
+#
+# Then open http://localhost:5040. To try it without a Redis of your own, add
+# `--profile demo`, which starts one alongside.
+#
+# To run your working copy instead of the published image, add `--build`.
+services:
+  workwebui:
+    image: ${WEBUI_IMAGE:-larntechgeeks/work-webui:latest}
+    build:
+      context: ../..
+    command: ["-config", "/etc/workwebui/workspaces.yaml", "-listen", ":5040"]
+    ports:
+      - "${WEBUI_PORT:-5040}:5040"
+    # Every variable here is available to ${VAR} references in workspaces.yaml.
+    env_file:
+      - .env
+    volumes:
+      - ./workspaces.yaml:/etc/workwebui/workspaces.yaml:ro
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["demo"]
+    restart: unless-stopped

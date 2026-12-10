@@ -1,5 +1,6 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useDarkMode } from '../hooks/useDarkMode'
+import WorkspaceSwitcher from './WorkspaceSwitcher'
 
 const navItems = [
   { to: '/', label: 'Dashboard', icon: '◫' },
@@ -47,6 +48,8 @@ export default function Layout() {
             </div>
           </div>
         </div>
+
+        <WorkspaceSwitcher />
 
         <nav className="flex-1 px-3 py-2 space-y-0.5 overflow-y-auto">
           {navItems.map((item) => (
