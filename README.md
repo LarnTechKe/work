@@ -198,6 +198,30 @@ client.DeletePeriodicSchedule("nightly_cleanup")
 
 Schedules are stored in Redis and can also be managed via the Web UI.
 
+### Scheduling from the Web UI
+
+The **Schedules** page creates, edits, pauses and deletes these schedules, and the
+**Enqueue a job** page adds a one-off job:
+
+- **Pick the job from a list.** Both forms list the jobs that running worker pools
+  handle. A name typed by hand is refused unless you confirm it, because a job
+  no worker handles never runs.
+- **Choose how often in plain terms.** Every few minutes, hourly, daily, weekly or
+  a custom cron expression. The form shows the next three run times before you
+  save. Cron expressions are evaluated in the time zone of the worker processes,
+  which the form names; run `workwebui` in the same zone.
+- **The payload is optional.** Leave it out for jobs that need no input.
+- **A new schedule starts at its next tick.** Saving or enabling a schedule creates
+  its upcoming jobs at once (`Client.SeedPeriodicSchedule`) instead of waiting for
+  a worker pool's next pass. Pausing, deleting or editing one removes the jobs it
+  had already created ahead (`Client.RemovePendingPeriodicJobs`).
+- **Run now** enqueues a schedule's job once, immediately.
+- **Recent runs** shows what became of each of the last ticks: ran, failed, or did
+  not run at all.
+
+A due job whose name no pool knows no longer holds back the due jobs behind it;
+it waits on its own, and the **Scheduled** page marks it overdue.
+
 ## Job History
 
 Completed and failed jobs are recorded in a history log. Query via the Client:

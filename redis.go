@@ -241,21 +241,26 @@ return nil
 // ARGV[2] = current time in epoch seconds
 var redisLuaZremLpushCmd = `
 local res, j, queue
-res = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', 0, 1)
-if #res > 0 then
-  j = cjson.decode(res[1])
+-- Look past the first due job. A job whose name no pool in this process knows
+-- (a typo, or a job type that was removed) would otherwise sit at the head of
+-- the set and hold back every due job behind it.
+res = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', 0, 100)
+if #res == 0 then
+  return nil
+end
+for _,raw in ipairs(res) do
+  j = cjson.decode(raw)
   queue = ARGV[1] .. j['name']
   for _,v in pairs(KEYS) do
     if v == queue then
-      redis.call('zrem', KEYS[1], res[1])
+      redis.call('zrem', KEYS[1], raw)
       j['t'] = tonumber(ARGV[2])
       redis.call('lpush', queue, cjson.encode(j))
       return 'ok'
     end
   end
-  return 'skip'
 end
-return nil
+return 'skip'
 `
 
 // KEYS[1] = zset of (dead|scheduled|retry), eg, work:dead

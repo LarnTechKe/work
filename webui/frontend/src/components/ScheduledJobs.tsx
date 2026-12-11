@@ -54,7 +54,17 @@ export default function ScheduledJobs() {
               header: 'Runs',
               accessor: (j) => (
                 <div>
-                  <p className="whitespace-nowrap font-medium">{timeAgo(j.run_at)}</p>
+                  <p className="whitespace-nowrap font-medium">
+                    {timeAgo(j.run_at)}
+                    {j.run_at < Date.now() / 1000 - 60 && (
+                      <span
+                        className="ml-2 rounded bg-amber-500/10 px-1.5 py-0.5 text-2xs font-medium text-amber-700 dark:text-amber-400"
+                        title="Its time has passed and no worker has picked it up. Check that a running worker handles this job name."
+                      >
+                        Overdue
+                      </span>
+                    )}
+                  </p>
                   <p className="mt-0.5 whitespace-nowrap text-2xs text-gray-400 dark:text-neutral-500">{formatTime(j.run_at)}</p>
                 </div>
               ),

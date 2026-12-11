@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,6 +107,9 @@ func NewServerWithWorkspaces(workspaces []Workspace, hostPort string) (*Server, 
 	mux.HandleFunc("DELETE /api/periodic_schedules/{name}", server.scoped((*view).deletePeriodicSchedule))
 	mux.HandleFunc("POST /api/periodic_schedules/{name}/enable", server.scoped((*view).enablePeriodicSchedule))
 	mux.HandleFunc("POST /api/periodic_schedules/{name}/disable", server.scoped((*view).disablePeriodicSchedule))
+	mux.HandleFunc("POST /api/periodic_schedules/{name}/run", server.scoped((*view).runPeriodicSchedule))
+	mux.HandleFunc("GET /api/cron_preview", server.scoped((*view).cronPreview))
+	mux.HandleFunc("GET /api/job_names", server.scoped((*view).jobNames))
 
 	// History
 	mux.HandleFunc("GET /api/history_jobs", server.scoped((*view).historyJobs))
@@ -566,42 +570,6 @@ func (v *view) deleteRetryJob(w http.ResponseWriter, r *http.Request) {
 	render(w, map[string]string{"status": "ok"}, err)
 }
 
-// --- Periodic Schedules ---
-
-func (v *view) periodicSchedules(w http.ResponseWriter, r *http.Request) {
-	schedules, err := v.client.PeriodicSchedules()
-	render(w, schedules, err)
-}
-
-func (v *view) addPeriodicSchedule(w http.ResponseWriter, r *http.Request) {
-	var schedule work.PeriodicSchedule
-	if err := json.NewDecoder(r.Body).Decode(&schedule); err != nil {
-		renderError(w, err)
-		return
-	}
-
-	err := v.client.AddPeriodicSchedule(&schedule)
-	render(w, map[string]string{"status": "ok"}, err)
-}
-
-func (v *view) deletePeriodicSchedule(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	err := v.client.DeletePeriodicSchedule(name)
-	render(w, map[string]string{"status": "ok"}, err)
-}
-
-func (v *view) enablePeriodicSchedule(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	err := v.client.EnablePeriodicSchedule(name)
-	render(w, map[string]string{"status": "ok"}, err)
-}
-
-func (v *view) disablePeriodicSchedule(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	err := v.client.DisablePeriodicSchedule(name)
-	render(w, map[string]string{"status": "ok"}, err)
-}
-
 // --- History Jobs ---
 
 func (v *view) historyJobs(w http.ResponseWriter, r *http.Request) {
@@ -652,6 +620,8 @@ type enqueueRequest struct {
 	Args    map[string]interface{} `json:"args"`
 	Delay   int64                  `json:"delay"` // seconds
 	Retry   *enqueueRetryRequest   `json:"retry,omitempty"`
+	// AllowUnknown enqueues a job no live worker handles.
+	AllowUnknown bool `json:"allow_unknown"`
 }
 
 type enqueueRetryRequest struct {
@@ -668,13 +638,21 @@ func (v *view) redisInfo(w http.ResponseWriter, r *http.Request) {
 func (v *view) enqueueJob(w http.ResponseWriter, r *http.Request) {
 	var req enqueueRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		renderError(w, err)
+		renderBadRequest(w, fmt.Errorf("the request is not valid JSON: %v", err))
 		return
 	}
 
+	req.JobName = strings.TrimSpace(req.JobName)
 	if req.JobName == "" {
-		renderError(w, fmt.Errorf("job_name is required"))
+		renderBadRequest(w, fmt.Errorf("choose the job to enqueue"))
 		return
+	}
+	if err := v.requireHandled(req.JobName, req.AllowUnknown); err != nil {
+		renderBadRequest(w, err)
+		return
+	}
+	if len(req.Args) == 0 {
+		req.Args = nil
 	}
 
 	opts := work.EnqueueOptions{}

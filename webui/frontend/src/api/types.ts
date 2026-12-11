@@ -71,6 +71,13 @@ export interface DeadJob {
   failed_at?: number
 }
 
+export type ScheduleRunStatus = 'success' | 'retry' | 'dead' | 'missed' | 'pending'
+
+export interface ScheduleRun {
+  at: number
+  status: ScheduleRunStatus
+}
+
 export interface PeriodicSchedule {
   name: string
   job_name: string
@@ -79,6 +86,43 @@ export interface PeriodicSchedule {
   enabled: boolean
   created_at: number
   updated_at: number
+  /** A live worker pool handles this schedule's job. */
+  handled: boolean
+  /** Set when the stored cron expression cannot be parsed. */
+  spec_error?: string
+  next_runs: number[]
+  /** What became of the most recent ticks, oldest first. */
+  recent: ScheduleRun[]
+}
+
+export interface ScheduleRequest {
+  name: string
+  job_name: string
+  spec: string
+  args?: Record<string, unknown>
+  enabled: boolean
+  allow_unknown?: boolean
+}
+
+export interface JobNameInfo {
+  name: string
+  pools: number
+  /** Jobs of this name carry their payload as a JSON string under "body". */
+  body_wrapped: boolean
+}
+
+export interface JobNames {
+  jobs: JobNameInfo[]
+  unhandled: string[]
+  body_wrapped: boolean
+  timezone: string
+  utc_offset: number
+}
+
+export interface CronPreview {
+  next_runs: number[]
+  timezone: string
+  utc_offset: number
 }
 
 export interface HistoryJob {
@@ -124,7 +168,8 @@ export interface RedisInfo {
 
 export interface EnqueueRequest {
   job_name: string
-  args: Record<string, unknown>
+  args?: Record<string, unknown>
+  allow_unknown?: boolean
   delay: number
   retry?: {
     max_retries: number
