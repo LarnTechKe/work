@@ -89,10 +89,10 @@ export const api = {
     request<PaginatedResponse<DeadJob>>(`/api/dead_jobs?page=${page}`),
 
   deleteDeadJob: (diedAt: number, jobId: string) =>
-    request(`/api/delete_dead_job/${diedAt}/${jobId}`, { method: 'POST' }),
+    request(`/api/delete_dead_job/${diedAt}/${encodeURIComponent(jobId)}`, { method: 'POST' }),
 
   retryDeadJob: (diedAt: number, jobId: string) =>
-    request(`/api/retry_dead_job/${diedAt}/${jobId}`, { method: 'POST' }),
+    request(`/api/retry_dead_job/${diedAt}/${encodeURIComponent(jobId)}`, { method: 'POST' }),
 
   deleteAllDeadJobs: () =>
     request('/api/delete_all_dead_jobs', { method: 'POST' }),
@@ -101,10 +101,10 @@ export const api = {
     request('/api/retry_all_dead_jobs', { method: 'POST' }),
 
   deleteScheduledJob: (runAt: number, jobId: string) =>
-    request(`/api/delete_scheduled_job/${runAt}/${jobId}`, { method: 'POST' }),
+    request(`/api/delete_scheduled_job/${runAt}/${encodeURIComponent(jobId)}`, { method: 'POST' }),
 
   deleteRetryJob: (retryAt: number, jobId: string) =>
-    request(`/api/delete_retry_job/${retryAt}/${jobId}`, { method: 'POST' }),
+    request(`/api/delete_retry_job/${retryAt}/${encodeURIComponent(jobId)}`, { method: 'POST' }),
 
   getPeriodicSchedules: () =>
     request<PeriodicSchedule[]>('/api/periodic_schedules'),
