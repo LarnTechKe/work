@@ -18,7 +18,9 @@ func TestPrioritySampler(t *testing.T) {
 	var c2 = 0
 	var c1 = 0
 	var c1end = 0
-	var total = 200
+	// Enough samples that the ratios below hold with room to spare. At 200 the
+	// second assertion failed about one run in ten on chance alone.
+	var total = 20000
 	for i := 0; i < total; i++ {
 		ret := ps.sample()
 		if ret[0].priority == 5 {

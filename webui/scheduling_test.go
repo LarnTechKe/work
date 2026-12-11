@@ -73,6 +73,9 @@ func TestJobNamesListsHandledJobs(t *testing.T) {
 	assert.Equal(t, "cleanup", jobs[0].(map[string]interface{})["name"])
 	assert.EqualValues(t, 1, jobs[0].(map[string]interface{})["pools"])
 	assert.Equal(t, []interface{}{"sned_email"}, res["unhandled"])
+	// Nothing has run here yet, so payloads default to a body.
+	assert.Equal(t, true, res["body_wrapped"])
+	assert.Equal(t, true, jobs[0].(map[string]interface{})["body_wrapped"])
 	assert.NotEmpty(t, res["timezone"])
 }
 
