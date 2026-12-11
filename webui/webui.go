@@ -94,12 +94,14 @@ func NewServerWithWorkspaces(workspaces []Workspace, hostPort string) (*Server, 
 	mux.HandleFunc("GET /api/retry_jobs", server.scoped((*view).retryJobs))
 	mux.HandleFunc("GET /api/scheduled_jobs", server.scoped((*view).scheduledJobs))
 	mux.HandleFunc("GET /api/dead_jobs", server.scoped((*view).deadJobs))
-	mux.HandleFunc("POST /api/delete_dead_job/{died_at}/{job_id}", server.scoped((*view).deleteDeadJob))
-	mux.HandleFunc("POST /api/retry_dead_job/{died_at}/{job_id}", server.scoped((*view).retryDeadJob))
+	// Job IDs end the path and may contain slashes: a periodic job's ID embeds
+	// its cron spec, such as "*/5 * * * *".
+	mux.HandleFunc("POST /api/delete_dead_job/{died_at}/{job_id...}", server.scoped((*view).deleteDeadJob))
+	mux.HandleFunc("POST /api/retry_dead_job/{died_at}/{job_id...}", server.scoped((*view).retryDeadJob))
 	mux.HandleFunc("POST /api/delete_all_dead_jobs", server.scoped((*view).deleteAllDeadJobs))
 	mux.HandleFunc("POST /api/retry_all_dead_jobs", server.scoped((*view).retryAllDeadJobs))
-	mux.HandleFunc("POST /api/delete_scheduled_job/{run_at}/{job_id}", server.scoped((*view).deleteScheduledJob))
-	mux.HandleFunc("POST /api/delete_retry_job/{retry_at}/{job_id}", server.scoped((*view).deleteRetryJob))
+	mux.HandleFunc("POST /api/delete_scheduled_job/{run_at}/{job_id...}", server.scoped((*view).deleteScheduledJob))
+	mux.HandleFunc("POST /api/delete_retry_job/{retry_at}/{job_id...}", server.scoped((*view).deleteRetryJob))
 
 	// Schedule management
 	mux.HandleFunc("GET /api/periodic_schedules", server.scoped((*view).periodicSchedules))
