@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ArrowCounterClockwise, CheckCircle, Trash } from '@phosphor-icons/react'
 import {
   useDeadJobs,
   useDeleteDeadJob,
@@ -6,20 +7,18 @@ import {
   useDeleteAllDeadJobs,
   useRetryAllDeadJobs,
 } from '../hooks/useApi'
-import DataTable from './common/DataTable'
+import { formatTime, plural, timeAgo } from '../lib/format'
+import DataTable, { ErrorCell, JobCell, Muted } from './common/DataTable'
 import Pagination from './common/Pagination'
 import ConfirmDialog from './common/ConfirmDialog'
 import JobDetailModal from './common/JobDetailModal'
+import PageHeader from './ui/PageHeader'
+import Pill from './ui/Pill'
+import Button from './ui/Button'
+import { ErrorState } from './ui/EmptyState'
+import { ListSkeleton } from './ui/Skeleton'
+import { useToast } from './ui/Toast'
 import type { DeadJob } from '../api/types'
-
-function timeAgo(epoch: number): string {
-  if (!epoch) return '-'
-  const seconds = Math.floor(Date.now() / 1000 - epoch)
-  if (seconds < 60) return `${seconds}s ago`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
-  return `${Math.floor(seconds / 86400)}d ago`
-}
 
 type ConfirmAction =
   | { type: 'delete'; diedAt: number; jobId: string }
@@ -27,117 +26,109 @@ type ConfirmAction =
   | { type: 'deleteAll' }
   | { type: 'retryAll' }
 
-const confirmConfig: Record<string, { title: string; message: string; label: string; variant: 'danger' | 'primary' }> = {
-  delete: { title: 'Delete Dead Job', message: 'Permanently remove this dead job?', label: 'Delete', variant: 'danger' },
-  retry: { title: 'Retry Dead Job', message: 'Re-enqueue this job for processing?', label: 'Retry', variant: 'primary' },
-  deleteAll: { title: 'Delete All Dead Jobs', message: 'Permanently remove ALL dead jobs? This cannot be undone.', label: 'Delete All', variant: 'danger' },
-  retryAll: { title: 'Retry All Dead Jobs', message: 'Re-enqueue ALL dead jobs for processing?', label: 'Retry All', variant: 'primary' },
-}
-
 export default function DeadJobs() {
   const [page, setPage] = useState(1)
-  const { data, isLoading, error } = useDeadJobs(page)
+  const { data, isLoading, error, refetch } = useDeadJobs(page)
   const deleteJob = useDeleteDeadJob()
   const retryJob = useRetryDeadJob()
   const deleteAll = useDeleteAllDeadJobs()
   const retryAll = useRetryAllDeadJobs()
+  const toast = useToast()
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const [selected, setSelected] = useState<DeadJob | null>(null)
 
-  if (isLoading) return <div className="card p-12 text-center text-gray-400 dark:text-gray-500">Loading dead jobs...</div>
-  if (error) return <div className="card p-12 text-center text-red-500">Error loading dead jobs</div>
-
   const jobs = data?.jobs || []
   const count = data?.count || 0
-  const info = confirm ? confirmConfig[confirm.type] : null
+
+  const dialogs: Record<ConfirmAction['type'], { title: string; message: string; label: string; variant: 'danger' | 'primary' }> = {
+    delete: { title: 'Delete this job?', message: 'It is removed for good and cannot be retried later.', label: 'Delete job', variant: 'danger' },
+    retry: { title: 'Retry this job?', message: 'It goes back on its queue and runs as soon as a worker is free.', label: 'Retry job', variant: 'primary' },
+    deleteAll: {
+      title: `Delete all ${count.toLocaleString()} dead jobs?`,
+      message: 'Every dead job in this namespace is removed for good. This cannot be undone.',
+      label: 'Delete all',
+      variant: 'danger',
+    },
+    retryAll: {
+      title: `Retry all ${count.toLocaleString()} dead jobs?`,
+      message: 'Every dead job in this namespace goes back on its queue.',
+      label: 'Retry all',
+      variant: 'primary',
+    },
+  }
+  const dialog = confirm ? dialogs[confirm.type] : null
 
   function handleConfirm() {
     if (!confirm) return
+    const done = (message: string) => ({ onSuccess: () => toast.success(message), onError: toast.error })
     switch (confirm.type) {
-      case 'delete': deleteJob.mutate({ diedAt: confirm.diedAt, jobId: confirm.jobId }); break
-      case 'retry': retryJob.mutate({ diedAt: confirm.diedAt, jobId: confirm.jobId }); break
-      case 'deleteAll': deleteAll.mutate(); break
-      case 'retryAll': retryAll.mutate(); break
+      case 'delete':
+        deleteJob.mutate({ diedAt: confirm.diedAt, jobId: confirm.jobId }, done('Dead job deleted'))
+        break
+      case 'retry':
+        retryJob.mutate({ diedAt: confirm.diedAt, jobId: confirm.jobId }, done('Job sent back to its queue'))
+        break
+      case 'deleteAll':
+        deleteAll.mutate(undefined, done('All dead jobs deleted'))
+        break
+      case 'retryAll':
+        retryAll.mutate(undefined, done('All dead jobs sent back to their queues'))
+        break
     }
     setConfirm(null)
   }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-5">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-400">
-            {count}
-          </span>
-          <span className="text-sm text-gray-400 dark:text-gray-500">Click a row to view details</span>
-        </div>
-        {count > 0 && (
-          <div className="flex gap-2">
-            <button onClick={() => setConfirm({ type: 'retryAll' })} className="btn-primary">
-              Retry All
-            </button>
-            <button onClick={() => setConfirm({ type: 'deleteAll' })} className="btn-danger">
-              Delete All
-            </button>
-          </div>
-        )}
-      </div>
-
-      <DataTable<DeadJob>
-        columns={[
-          {
-            header: 'Job',
-            accessor: (j) => (
-              <div>
-                <span className="font-medium text-gray-900 dark:text-gray-100">{j.name}</span>
-                <p className="text-[11px] text-gray-400 dark:text-gray-500 font-mono mt-0.5">{j.id}</p>
-              </div>
-            ),
-          },
-          {
-            header: 'Fails',
-            accessor: (j) => (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400">
-                {j.fails || 0}
-              </span>
-            ),
-          },
-          {
-            header: 'Error',
-            accessor: (j) => (
-              <span className="text-xs text-red-500 dark:text-red-400 truncate max-w-[200px] block" title={j.err}>
-                {j.err || '-'}
-              </span>
-            ),
-          },
-          {
-            header: 'Died',
-            accessor: (j) => <span className="text-xs text-gray-500 dark:text-gray-400">{timeAgo(j.died_at)}</span>,
-          },
-          {
-            header: '',
-            accessor: (j) => (
-              <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-                <button
-                  onClick={() => setConfirm({ type: 'retry', diedAt: j.died_at, jobId: j.id })}
-                  className="btn-ghost text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950"
-                >
-                  Retry
-                </button>
-                <button
-                  onClick={() => setConfirm({ type: 'delete', diedAt: j.died_at, jobId: j.id })}
-                  className="btn-ghost text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-                >
-                  Delete
-                </button>
-              </div>
-            ),
-          },
-        ]}
-        data={jobs}
-        onRowClick={(j) => setSelected(j)}
-        emptyMessage="No dead jobs — everything is running smoothly"
+    <div className="page-wide">
+      <PageHeader
+        title="Dead"
+        description={data ? `${plural(count, 'job')} ran out of retries.` : 'Jobs that ran out of retries.'}
+        actions={
+          count > 0 && (
+            <>
+              <Button variant="outline" icon={ArrowCounterClockwise} onClick={() => setConfirm({ type: 'retryAll' })}>
+                Retry all
+              </Button>
+              <Button variant="danger-ghost" icon={Trash} onClick={() => setConfirm({ type: 'deleteAll' })}>
+                Delete all
+              </Button>
+            </>
+          )
+        }
       />
+
+      {isLoading ? (
+        <ListSkeleton />
+      ) : error ? (
+        <ErrorState error={error} onRetry={() => refetch()} />
+      ) : (
+        <DataTable<DeadJob>
+          rowKey={(j) => `${j.id}-${j.died_at}`}
+          columns={[
+            { header: 'Job', accessor: (j) => <JobCell name={j.name} id={j.id} /> },
+            { header: 'Fails', accessor: (j) => <Pill tone="error">{j.fails || 0}</Pill> },
+            { header: 'Error', accessor: (j) => <ErrorCell err={j.err} /> },
+            { header: 'Died', accessor: (j) => <Muted title={formatTime(j.died_at)}>{timeAgo(j.died_at)}</Muted> },
+            {
+              header: '',
+              align: 'right',
+              accessor: (j) => (
+                <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                  <Button variant="ghost" size="xs" onClick={() => setConfirm({ type: 'retry', diedAt: j.died_at, jobId: j.id })}>
+                    Retry
+                  </Button>
+                  <Button variant="danger-ghost" size="xs" onClick={() => setConfirm({ type: 'delete', diedAt: j.died_at, jobId: j.id })}>
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
+          ]}
+          data={jobs}
+          onRowClick={setSelected}
+          empty={{ icon: CheckCircle, title: 'No dead jobs', text: 'A job lands here when it has failed more times than it is allowed to retry.' }}
+        />
+      )}
 
       <Pagination page={page} totalItems={count} onPageChange={setPage} />
 
@@ -145,30 +136,37 @@ export default function DeadJobs() {
         open={!!selected}
         job={selected}
         onClose={() => setSelected(null)}
-        actions={selected && (
-          <>
-            <button
-              onClick={() => { setConfirm({ type: 'retry', diedAt: selected.died_at, jobId: selected.id }); setSelected(null) }}
-              className="btn-primary"
-            >
-              Retry Job
-            </button>
-            <button
-              onClick={() => { setConfirm({ type: 'delete', diedAt: selected.died_at, jobId: selected.id }); setSelected(null) }}
-              className="btn-danger"
-            >
-              Delete Job
-            </button>
-          </>
-        )}
+        actions={
+          selected && (
+            <>
+              <Button
+                onClick={() => {
+                  setConfirm({ type: 'retry', diedAt: selected.died_at, jobId: selected.id })
+                  setSelected(null)
+                }}
+              >
+                Retry job
+              </Button>
+              <Button
+                variant="danger-ghost"
+                onClick={() => {
+                  setConfirm({ type: 'delete', diedAt: selected.died_at, jobId: selected.id })
+                  setSelected(null)
+                }}
+              >
+                Delete job
+              </Button>
+            </>
+          )
+        }
       />
 
       <ConfirmDialog
         open={!!confirm}
-        title={info?.title || ''}
-        message={info?.message || ''}
-        confirmLabel={info?.label}
-        variant={info?.variant}
+        title={dialog?.title || ''}
+        message={dialog?.message || ''}
+        confirmLabel={dialog?.label}
+        variant={dialog?.variant}
         onConfirm={handleConfirm}
         onCancel={() => setConfirm(null)}
       />

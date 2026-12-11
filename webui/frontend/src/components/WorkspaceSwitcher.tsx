@@ -1,30 +1,26 @@
+import type { ReactNode } from 'react'
+import { CaretDown } from '@phosphor-icons/react'
 import { useWorkspace } from '../context/WorkspaceContext'
 import { useDatabases, useNamespaces } from '../hooks/useApi'
 
-const selectClass =
-  'w-full appearance-none rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 pr-7 ' +
-  'text-[12px] font-medium text-gray-700 cursor-pointer ' +
-  'focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 ' +
-  'disabled:opacity-50 disabled:cursor-not-allowed ' +
-  'dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 ' +
-  'dark:focus:ring-indigo-400/20 dark:focus:border-indigo-400 transition-colors'
-
-const labelClass =
-  'block text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1'
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div>
-      <span className={labelClass}>{label}</span>
-      <div className="relative">
+    <label className="block min-w-0">
+      <span className="mb-1 block text-2xs font-semibold uppercase tracking-wider text-gray-400 dark:text-neutral-500">
+        {label}
+      </span>
+      <span className="relative block">
         {children}
-        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[9px] text-gray-400">
-          ▼
-        </span>
-      </div>
-    </div>
+        <CaretDown
+          className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
+          aria-hidden="true"
+        />
+      </span>
+    </label>
   )
 }
+
+const selectClass = 'input-sm appearance-none truncate pr-7 font-medium'
 
 /**
  * Endpoint / database / namespace pickers. Databases and namespaces are
@@ -49,16 +45,17 @@ export default function WorkspaceSwitcher() {
 
   if (error) {
     return (
-      <div className="px-4 py-3 text-[11px] text-red-600 dark:text-red-400">
+      <p className="px-4 py-3 text-xs text-red-600 dark:text-red-400" role="alert">
         Could not load workspaces: {error.message}
-      </div>
+      </p>
     )
   }
 
   if (isLoading || !context) {
     return (
-      <div className="px-4 py-3 text-[11px] text-gray-400 dark:text-gray-500">
-        Loading workspaces…
+      <div className="space-y-2 px-4 py-3" aria-busy="true" aria-label="Loading workspaces">
+        <div className="skeleton h-9 rounded-lg" />
+        <div className="skeleton h-9 rounded-lg" />
       </div>
     )
   }
@@ -72,7 +69,7 @@ export default function WorkspaceSwitcher() {
   }
 
   return (
-    <div className="px-4 py-3 space-y-2.5 border-b border-gray-100 dark:border-gray-800">
+    <div className="space-y-2.5 border-b border-gray-200 px-4 py-4 dark:border-neutral-800">
       {workspaces.length > 1 && (
         <Field label="Workspace">
           <select
@@ -90,45 +87,39 @@ export default function WorkspaceSwitcher() {
         </Field>
       )}
 
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Database">
-          <select
-            className={selectClass}
-            value={context.db}
-            disabled={!dbSwitchable}
-            onChange={(e) => selectDatabase(Number(e.target.value))}
-            title={
-              dbSwitchable
-                ? undefined
-                : 'This workspace was started with a fixed connection pool, so its database cannot be changed.'
-            }
-          >
-            {(databases ?? [{ db: context.db, keys: 0, expires: 0 }]).map((d) => (
-              <option key={d.db} value={d.db}>
-                db{d.db}
-                {d.keys > 0 ? ` · ${d.keys.toLocaleString()}` : ''}
-              </option>
-            ))}
-          </select>
-        </Field>
+      <Field label="Namespace">
+        <select className={selectClass} value={activeNamespace} onChange={(e) => selectNamespace(e.target.value)}>
+          {namespaceOptions.map((ns) => (
+            <option key={ns} value={ns}>
+              {ns}
+            </option>
+          ))}
+        </select>
+      </Field>
 
-        <Field label="Namespace">
-          <select
-            className={selectClass}
-            value={activeNamespace}
-            onChange={(e) => selectNamespace(e.target.value)}
-          >
-            {namespaceOptions.map((ns) => (
-              <option key={ns} value={ns}>
-                {ns}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
+      <Field label="Database">
+        <select
+          className={selectClass}
+          value={context.db}
+          disabled={!dbSwitchable}
+          onChange={(e) => selectDatabase(Number(e.target.value))}
+          title={
+            dbSwitchable
+              ? undefined
+              : 'This workspace was started with a fixed connection pool, so its database cannot be changed.'
+          }
+        >
+          {(databases ?? [{ db: context.db, keys: 0, expires: 0 }]).map((d) => (
+            <option key={d.db} value={d.db}>
+              db{d.db}
+              {d.keys > 0 ? ` · ${d.keys.toLocaleString()} keys` : ''}
+            </option>
+          ))}
+        </select>
+      </Field>
 
       {workspace?.address && (
-        <p className="truncate text-[10px] text-gray-400 dark:text-gray-500" title={workspace.address}>
+        <p className="truncate font-mono text-2xs text-gray-400 dark:text-neutral-500" title={workspace.address}>
           {workspace.address}
         </p>
       )}

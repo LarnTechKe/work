@@ -1,100 +1,93 @@
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useDarkMode } from '../hooks/useDarkMode'
-import WorkspaceSwitcher from './WorkspaceSwitcher'
+import { useEffect, useState } from 'react'
+import { Outlet, useLocation } from 'react-router-dom'
+import { List } from '@phosphor-icons/react'
+import { useWorkspace } from '../context/WorkspaceContext'
+import SideNav, { Brand } from './layout/SideNav'
+import ThemeToggle from './ui/ThemeToggle'
 
-const navItems = [
-  { to: '/', label: 'Dashboard', icon: '◫' },
-  { to: '/queues', label: 'Queues', icon: '☰' },
-  { to: '/processes', label: 'Processes', icon: '⚙' },
-  { to: '/retry', label: 'Retry Jobs', icon: '↻' },
-  { to: '/scheduled', label: 'Scheduled', icon: '◷' },
-  { to: '/dead', label: 'Dead Jobs', icon: '✕' },
-  { to: '/history', label: 'History', icon: '⏱' },
-  { to: '/schedules', label: 'Schedules', icon: '⟳' },
-  { to: '/redis', label: 'Redis Info', icon: '⊞' },
-  { to: '/enqueue', label: 'Enqueue', icon: '＋' },
-]
+/** Which context the page is showing, so it is never ambiguous whose jobs these are. */
+function ContextTrail() {
+  const { context, workspace } = useWorkspace()
+  if (!context) return null
+  const namespace = context.namespace || workspace?.namespace || ''
 
-const pageDescriptions: Record<string, string> = {
-  '/': 'System overview and metrics',
-  '/queues': 'Active job queues and their depths',
-  '/processes': 'Worker pools and busy workers',
-  '/retry': 'Jobs waiting to be retried',
-  '/scheduled': 'Jobs scheduled for future execution',
-  '/dead': 'Failed jobs that exceeded retries',
-  '/history': 'Completed job history with search (15-day retention)',
-  '/schedules': 'Recurring job schedules',
-  '/redis': 'Redis server metrics and statistics',
-  '/enqueue': 'Manually enqueue a new job',
+  return (
+    <p className="min-w-0 truncate text-sm text-gray-500 dark:text-neutral-400">
+      <span className="font-semibold text-ink dark:text-white">{context.workspace}</span>
+      <span className="mx-2 text-gray-300 dark:text-neutral-700" aria-hidden="true">/</span>
+      {namespace}
+      <span className="mx-2 text-gray-300 dark:text-neutral-700" aria-hidden="true">/</span>
+      db{context.db}
+    </p>
+  )
 }
 
 export default function Layout() {
   const location = useLocation()
-  const currentNav = navItems.find((n) => n.to === location.pathname)
-  const description = pageDescriptions[location.pathname] || ''
-  const [dark, toggleDark] = useDarkMode()
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  // Following a link closes the phone menu.
+  useEffect(() => setMenuOpen(false), [location.pathname])
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-950">
-      <aside className="w-60 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 flex flex-col flex-shrink-0">
-        <div className="px-5 py-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center">
-              <span className="text-white text-sm font-bold">E</span>
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Enviar</h1>
-              <p className="text-[11px] text-gray-400 dark:text-gray-500">Job Queue Manager</p>
-            </div>
-          </div>
-        </div>
-
-        <WorkspaceSwitcher />
-
-        <nav className="flex-1 px-3 py-2 space-y-0.5 overflow-y-auto">
-          {navItems.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-all duration-150 ${
-                  isActive
-                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-400'
-                    : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'
-                }`
-              }
-            >
-              <span className="text-base w-5 text-center opacity-70">{item.icon}</span>
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="px-4 py-3 border-t border-gray-100 dark:border-gray-800 space-y-3">
-          <button
-            onClick={toggleDark}
-            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-[12px] font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-          >
-            <span className="text-base">{dark ? '☀' : '☾'}</span>
-            {dark ? 'Light mode' : 'Dark mode'}
-          </button>
-          <div className="flex items-center gap-2 px-2">
-            <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            <span className="text-[11px] text-gray-400 dark:text-gray-500">Auto-refresh every 5s</span>
-          </div>
-        </div>
+    <div className="flex h-dvh overflow-hidden bg-gray-50 dark:bg-neutral-950">
+      <aside className="fixed inset-y-0 z-30 hidden w-64 flex-col md:flex">
+        <SideNav />
       </aside>
 
-      <main className="flex-1 overflow-y-auto">
-        <div className="border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-8 py-5">
-          <h2 className="page-title">{currentNav?.label || 'Dashboard'}</h2>
-          {description && <p className="text-sm text-gray-400 dark:text-gray-500 mt-0.5">{description}</p>}
+      {menuOpen && (
+        <div className="fixed inset-0 z-40 md:hidden">
+          <div
+            className="fixed inset-0 animate-fade-in bg-ink/40 dark:bg-black/70"
+            onClick={() => setMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative h-full w-72 max-w-[85vw] animate-slide-in-left">
+            <SideNav onNavigate={() => setMenuOpen(false)} />
+          </div>
         </div>
-        <div className="p-8">
+      )}
+
+      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col md:ml-64">
+        <header className="sticky top-0 z-20 shrink-0 border-b border-gray-200 bg-white dark:border-neutral-800 dark:bg-neutral-950">
+          <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
+            <button
+              type="button"
+              aria-label="Open menu"
+              onClick={() => setMenuOpen(true)}
+              className="-ml-2 rounded-lg p-2 text-ink hover:bg-gray-100 dark:text-white dark:hover:bg-neutral-800 md:hidden"
+            >
+              <List className="h-6 w-6" />
+            </button>
+            <div className="md:hidden">
+              <Brand />
+            </div>
+            <div className="hidden min-w-0 md:block">
+              <ContextTrail />
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-3">
+              <span
+                className="hidden items-center gap-2 text-xs text-gray-500 dark:text-neutral-400 sm:flex"
+                title="Every page refreshes on its own every 5 seconds."
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
+                Live
+              </span>
+              <ThemeToggle />
+            </div>
+          </div>
+          <div className="border-t border-gray-100 px-4 py-2 dark:border-neutral-800 md:hidden">
+            <ContextTrail />
+          </div>
+        </header>
+
+        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-8">
           <Outlet />
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }
