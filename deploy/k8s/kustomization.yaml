@@ -1,0 +1,28 @@
+# kubectl apply -k deploy/k8s
+#
+# The workspace list is generated into a ConfigMap whose name carries a hash of
+# its contents, so editing workspaces.example.yaml and re-applying rolls the
+# Deployment.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# namespace: tools
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+configMapGenerator:
+  - name: workwebui-workspaces
+    files:
+      - workspaces.yaml=workspaces.example.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: workwebui
+    includeSelectors: true
+
+# Pin a released tag rather than tracking latest:
+# images:
+#   - name: larntechgeeks/work-webui
+#     newTag: v2026.12.10.09.00

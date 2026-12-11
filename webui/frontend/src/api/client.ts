@@ -12,12 +12,42 @@ import type {
   EnqueueRequest,
   RedisInfo,
   Job,
+  ContextsResponse,
+  WorkspaceInfo,
+  DatabaseInfo,
+  WorkContext,
 } from './types'
+
+/**
+ * The context every scoped request is made against. Held at module level so
+ * the switcher can change it in one place rather than threading it through
+ * every call site.
+ */
+let apiContext: WorkContext | null = null
+
+export function setApiContext(context: WorkContext | null) {
+  apiContext = context
+}
+
+function contextHeaders(): Record<string, string> {
+  if (!apiContext) return {}
+  const headers: Record<string, string> = {
+    'X-Work-Workspace': apiContext.workspace,
+    'X-Work-DB': String(apiContext.db),
+  }
+  // Omitted namespace lets the server fall back to the workspace default.
+  if (apiContext.namespace) headers['X-Work-Namespace'] = apiContext.namespace
+  return headers
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...contextHeaders(),
+      ...options?.headers,
+    },
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
@@ -27,6 +57,17 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getContexts: () =>
+    request<ContextsResponse>('/api/contexts').then((r) => r.workspaces as WorkspaceInfo[]),
+
+  getDatabases: (workspace: string) =>
+    request<DatabaseInfo[]>(`/api/contexts/${encodeURIComponent(workspace)}/databases`),
+
+  getNamespaces: (workspace: string, db: number) =>
+    request<string[]>(
+      `/api/contexts/${encodeURIComponent(workspace)}/namespaces?db=${db}`,
+    ),
+
   getDashboard: () => request<Dashboard>('/api/dashboard'),
 
   getQueues: () => request<Queue[]>('/api/queues'),

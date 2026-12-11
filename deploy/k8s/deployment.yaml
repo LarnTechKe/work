@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workwebui
+spec:
+  replicas: 1
+  template:
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workwebui
+          image: larntechgeeks/work-webui:latest
+          args: ["-config", "/etc/workwebui/workspaces.yaml", "-listen", ":5040"]
+          ports:
+            - name: http
+              containerPort: 5040
+          # Every key of the Secret becomes an environment variable that
+          # workspaces.yaml can reference as ${KEY}.
+          envFrom:
+            - secretRef:
+                name: workwebui-redis
+          volumeMounts:
+            - name: workspaces
+              mountPath: /etc/workwebui
+              readOnly: true
+          # /api/contexts answers from the config alone, so an unreachable
+          # Redis does not restart the pod.
+          readinessProbe:
+            httpGet:
+              path: /api/contexts
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/contexts
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: workspaces
+          configMap:
+            name: workwebui-workspaces

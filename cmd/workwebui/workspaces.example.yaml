@@ -1,0 +1,33 @@
+# Workspaces the Web UI can browse. Run with:
+#
+#   workwebui -config workspaces.yaml -listen :5040
+#
+# Each entry names a Redis endpoint. `db` and `namespace` are only the context
+# the UI opens on — both stay switchable in the sidebar, and the UI discovers
+# the other databases and namespaces on the endpoint for you.
+#
+# CREDENTIALS: reference them as ${ENV_VAR}. They are read from the process
+# environment at startup, so this file holds no secrets and is safe to commit.
+# An unset variable is a startup error rather than a silent empty password.
+#
+#   export REDIS_PROD_URL='redis://:s3cret@prod-redis.internal:6379'
+#   export REDIS_STAGING_PASSWORD='hunter2'
+#
+# Writing a password inline still works for local development, but keep such a
+# file out of version control and `chmod 600` it — workwebui warns on startup
+# if it is readable by other users. Write a literal dollar sign as "$$".
+workspaces:
+  - name: production
+    redis: ${REDIS_PROD_URL}
+    db: 0
+    namespace: work
+
+  - name: staging
+    redis: staging-redis.internal:6379
+    password: ${REDIS_STAGING_PASSWORD}
+    db: 1
+    namespace: work
+
+  # No credentials needed, so nothing sensitive to leak.
+  - name: local
+    redis: :6379

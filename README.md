@@ -9,6 +9,7 @@ This fork adds several production-grade features on top of the original gocraft/
 - **Enhanced Retry & Backoff** — per-job retry configuration with exponential, linear, and fixed backoff strategies
 - **Runtime Scheduled Tasks** — manage cron-based recurring jobs at runtime via API and Web UI (powered by `robfig/cron/v3`)
 - **Modern Web UI** — rebuilt with React 19, TypeScript, Vite, and Tailwind CSS
+- **Multiple Workspaces** — browse several Redis endpoints and switch database and namespace from the UI
 - **Job History & Search** — track completed/failed jobs with paginated history and job ID lookup
 - **Docker & CI/CD** — Dockerfile, Docker Compose, and GitHub Actions pipeline for automated builds
 - **Redis URL Support** — connect using `redis://:password@host:port` URLs alongside plain `host:port`
@@ -23,6 +24,7 @@ This fork adds several production-grade features on top of the original gocraft/
 - Periodically enqueue jobs on a cron schedule (manageable at runtime)
 - Job history tracking with search by job ID
 - Web UI to monitor workers, queues, retry/dead jobs, schedules, and history
+- Switch between multiple Redis endpoints, databases, and namespaces from the Web UI
 - Pause/unpause jobs and control concurrency within and across processes
 
 ## Installation
@@ -246,35 +248,171 @@ go run ./cmd/workwebui -redis "redis://:password@host:6379" -ns "my_namespace" -
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-config` | — | Workspace config file (`.yaml`, `.yml`, `.json`); overrides the flags below |
 | `-redis` | `:6379` | Redis address — `host:port` or `redis://:pass@host:port` |
-| `-database` | `0` | Redis DB number (ignored for `redis://` URLs) |
-| `-ns` | `work` | Redis namespace |
+| `-redis-password` | — | Password for `host:port` addresses (`redis://` URLs carry their own) |
+| `-database` | `0` | Redis DB the UI opens on; `0` defers to a database named in the URL path (`redis://host:6379/1`) |
+| `-ns` | `work` | Redis namespace the UI opens on |
 | `-listen` | `:5040` | HTTP listen address |
 
 Navigate to `http://localhost:5040/`.
 
-### With Docker
+### Multiple Workspaces
+
+The UI can browse several Redis endpoints and switch between databases and
+namespaces from the sidebar. List the endpoints in a config file — `db` and
+`namespace` are only where the UI opens, both stay switchable at runtime:
+
+```yaml
+# workspaces.yaml
+workspaces:
+  - name: production
+    redis: ${REDIS_PROD_URL}
+    db: 0
+    namespace: work
+
+  - name: staging
+    redis: staging-redis.internal:6379
+    password: ${REDIS_STAGING_PASSWORD}
+    db: 1
+
+  - name: local
+    redis: :6379
+```
 
 ```bash
-# Build
-docker build -t work-webui .
+export REDIS_PROD_URL='redis://:s3cret@prod-redis.internal:6379'
+export REDIS_STAGING_PASSWORD='hunter2'
 
-# Run
-docker run -p 5040:5040 work-webui \
-  -redis "redis://:password@host:6379" \
+go run ./cmd/workwebui -config workspaces.yaml -listen ":5040"
+```
+
+The sidebar then offers three pickers — **workspace**, **database** and
+**namespace** — and every page reflects the selected context. Databases and
+namespaces are discovered rather than configured: databases come from `INFO
+keyspace` (shown with their key counts, so you can see which hold data), and
+namespaces are found by scanning for the marker keys work itself writes
+(`<ns>:known_jobs`, `<ns>:worker_pools`). The selection is remembered in the
+browser across reloads.
+
+See [`cmd/workwebui/workspaces.example.yaml`](cmd/workwebui/workspaces.example.yaml)
+for a commented example.
+
+#### Credentials
+
+**Never write a production password into this file.** The `redis` and
+`password` fields expand `${ENV_VAR}` references from the process environment
+at startup, which keeps the config free of secrets and safe to commit. An unset
+variable is a startup error, not a silent empty password — so a typo fails loudly
+instead of connecting unauthenticated. Write a literal dollar sign as `$$`.
+
+Inline passwords still work for local development, with two guardrails:
+`workspaces.yaml` and `workspaces.yml` are in `.gitignore`, and workwebui warns
+on startup if a config holding an inline credential is readable by users other
+than its owner (`chmod 600` silences it).
+
+Credentials are never exposed by the running server: `/api/contexts` and the
+startup log both report addresses with the password replaced by `redacted`.
+
+**Selecting a context from the API.** Every `/api/*` endpoint accepts the
+context as headers or query parameters, so you can curl a specific one:
+
+```bash
+curl 'http://localhost:5040/api/queues' \
+  -H 'X-Work-Workspace: production' -H 'X-Work-DB: 2' -H 'X-Work-Namespace: work'
+
+curl 'http://localhost:5040/api/queues?workspace=production&db=2&ns=work'
+```
+
+Anything you omit falls back to the selected workspace's own defaults. Three
+endpoints back the switcher itself:
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/contexts` | The configured workspaces |
+| `GET /api/contexts/{workspace}/databases` | Every database with its key count |
+| `GET /api/contexts/{workspace}/namespaces?db=N` | Work namespaces found in that database |
+
+**Embedding.** `webui.NewServer(namespace, pool, hostPort)` is unchanged and
+still serves a single workspace. To serve several from your own program, use
+`webui.NewServerWithWorkspaces([]webui.Workspace{...}, hostPort)`. A workspace
+built from a caller-supplied `*redis.Pool` is pinned to that pool's database,
+and the UI disables its database picker accordingly.
+
+#### Linking to a context
+
+The page URL accepts the same `workspace`, `db` and `ns` parameters as the API,
+so a bookmark or redirect can open the UI on a specific namespace:
+
+```
+http://localhost:5040/?workspace=production&ns=billing
+```
+
+Any subset works. The link outranks the selection remembered in the browser,
+and the parameters are removed from the address bar once applied.
+
+### With Docker
+
+The published image is `larntechgeeks/work-webui`. For a single namespace the
+flags are enough:
+
+```bash
+docker run -p 5040:5040 larntechgeeks/work-webui \
+  -redis "redis://:password@host:6379/1" \
   -ns "my_namespace"
+```
+
+For several workspaces, mount a config file and pass its credentials as
+environment variables:
+
+```bash
+docker run -p 5040:5040 \
+  -e REDIS_URL='redis://:password@host:6379/1' \
+  -v "$PWD/workspaces.yaml:/etc/workwebui/workspaces.yaml:ro" \
+  larntechgeeks/work-webui -config /etc/workwebui/workspaces.yaml
 ```
 
 ### With Docker Compose
 
-```bash
-# Configure .env with your Redis URL and namespace, then:
-docker compose up -d
+[`deploy/docker`](deploy/docker) holds a ready-to-edit setup:
 
-# Open http://localhost:5040
+```bash
+cd deploy/docker
+cp workspaces.example.yaml workspaces.yaml   # list your Redis endpoints
+cp .env.example .env                         # credentials, read as ${VAR}
+docker compose up -d                         # http://localhost:5040
 ```
 
-See [docker-compose.yml](docker-compose.yml) and [.env](.env) for configuration.
+Add `--profile demo` to start a throwaway Redis alongside (set
+`REDIS_URL=redis://redis:6379` in `.env`), or `--build` to run your working
+copy instead of the published image. The root
+[docker-compose.yml](docker-compose.yml) remains as the single-namespace,
+flags-only variant.
+
+### On Kubernetes
+
+[`deploy/k8s`](deploy/k8s) is a kustomize base: a Deployment, a ClusterIP
+Service, and a ConfigMap generated from the workspace list.
+
+```bash
+# 1. Credentials. Every key becomes an env var the config can reference.
+kubectl create secret generic workwebui-redis \
+  --from-literal=REDIS_URL='redis://:password@redis.internal:6379/1'
+
+# 2. Edit deploy/k8s/workspaces.example.yaml, then:
+kubectl apply -k deploy/k8s
+
+# 3. Open it
+kubectl port-forward svc/workwebui 5040:80
+```
+
+Adding a workspace is an edit to that file and another `kubectl apply -k`; the
+ConfigMap name carries a content hash, so the Deployment rolls on its own. A
+namespace on an endpoint that is already listed needs no change at all, since
+the UI discovers it.
+
+The UI has no login of its own and can retry and delete jobs. Keep the Service
+internal and put any Ingress behind authentication.
 
 ## Redis Cluster
 

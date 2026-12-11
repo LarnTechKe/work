@@ -1,0 +1,11 @@
+# The workspaces the UI offers. Holds no secrets: ${VAR} references are filled
+# from the workwebui-redis Secret, whose keys the Deployment loads as
+# environment variables.
+workspaces:
+  - name: app-prod
+    redis: ${REDIS_URL}
+    namespace: MYAPP-PROD
+
+  - name: app-dev
+    redis: ${REDIS_URL}
+    namespace: MYAPP-DEV

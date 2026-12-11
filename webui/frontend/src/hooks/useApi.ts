@@ -1,138 +1,210 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { useScopeKey, useWorkspace } from '../context/WorkspaceContext'
+
+/**
+ * Every data query below is keyed by the active (workspace, db, namespace) and
+ * held until that context is known, so switching context swaps the data rather
+ * than showing the previous workspace's rows while a refetch is in flight.
+ */
+function useScope() {
+  const scope = useScopeKey()
+  const { context } = useWorkspace()
+  return { scope, enabled: !!context }
+}
+
+/** Invalidates only the queries belonging to the active context. */
+function useScopedInvalidate() {
+  const qc = useQueryClient()
+  const scope = useScopeKey()
+  return (...names: string[]) => {
+    for (const name of names) {
+      qc.invalidateQueries({ queryKey: [...scope, name] })
+    }
+  }
+}
 
 export function useDashboard() {
-  return useQuery({ queryKey: ['dashboard'], queryFn: api.getDashboard })
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'dashboard'], queryFn: api.getDashboard, enabled })
 }
 
 export function useQueues() {
-  return useQuery({ queryKey: ['queues'], queryFn: api.getQueues })
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'queues'], queryFn: api.getQueues, enabled })
 }
 
 export function useWorkerPools() {
-  return useQuery({ queryKey: ['workerPools'], queryFn: api.getWorkerPools })
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'workerPools'], queryFn: api.getWorkerPools, enabled })
 }
 
 export function useBusyWorkers() {
-  return useQuery({ queryKey: ['busyWorkers'], queryFn: api.getBusyWorkers })
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'busyWorkers'], queryFn: api.getBusyWorkers, enabled })
 }
 
 export function useRetryJobs(page: number) {
-  return useQuery({ queryKey: ['retryJobs', page], queryFn: () => api.getRetryJobs(page) })
+  const { scope, enabled } = useScope()
+  return useQuery({
+    queryKey: [...scope, 'retryJobs', page],
+    queryFn: () => api.getRetryJobs(page),
+    enabled,
+  })
 }
 
 export function useScheduledJobs(page: number) {
-  return useQuery({ queryKey: ['scheduledJobs', page], queryFn: () => api.getScheduledJobs(page) })
+  const { scope, enabled } = useScope()
+  return useQuery({
+    queryKey: [...scope, 'scheduledJobs', page],
+    queryFn: () => api.getScheduledJobs(page),
+    enabled,
+  })
 }
 
 export function useDeadJobs(page: number) {
-  return useQuery({ queryKey: ['deadJobs', page], queryFn: () => api.getDeadJobs(page) })
+  const { scope, enabled } = useScope()
+  return useQuery({
+    queryKey: [...scope, 'deadJobs', page],
+    queryFn: () => api.getDeadJobs(page),
+    enabled,
+  })
 }
 
 export function usePeriodicSchedules() {
-  return useQuery({ queryKey: ['periodicSchedules'], queryFn: api.getPeriodicSchedules })
+  const { scope, enabled } = useScope()
+  return useQuery({
+    queryKey: [...scope, 'periodicSchedules'],
+    queryFn: api.getPeriodicSchedules,
+    enabled,
+  })
 }
 
 export function useDeleteDeadJob() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: ({ diedAt, jobId }: { diedAt: number; jobId: string }) =>
       api.deleteDeadJob(diedAt, jobId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['deadJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('deadJobs', 'dashboard'),
   })
 }
 
 export function useRetryDeadJob() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: ({ diedAt, jobId }: { diedAt: number; jobId: string }) =>
       api.retryDeadJob(diedAt, jobId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['deadJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('deadJobs', 'dashboard'),
   })
 }
 
 export function useDeleteAllDeadJobs() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.deleteAllDeadJobs,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['deadJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('deadJobs', 'dashboard'),
   })
 }
 
 export function useRetryAllDeadJobs() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.retryAllDeadJobs,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['deadJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('deadJobs', 'dashboard'),
   })
 }
 
 export function useDeleteScheduledJob() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: ({ runAt, jobId }: { runAt: number; jobId: string }) =>
       api.deleteScheduledJob(runAt, jobId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['scheduledJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('scheduledJobs', 'dashboard'),
   })
 }
 
 export function useDeleteRetryJob() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: ({ retryAt, jobId }: { retryAt: number; jobId: string }) =>
       api.deleteRetryJob(retryAt, jobId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['retryJobs'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('retryJobs', 'dashboard'),
   })
 }
 
 export function useAddPeriodicSchedule() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.addPeriodicSchedule,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['periodicSchedules'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('periodicSchedules', 'dashboard'),
   })
 }
 
 export function useDeletePeriodicSchedule() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.deletePeriodicSchedule,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['periodicSchedules'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('periodicSchedules', 'dashboard'),
   })
 }
 
 export function useTogglePeriodicSchedule() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
       enabled ? api.enablePeriodicSchedule(name) : api.disablePeriodicSchedule(name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['periodicSchedules'] }),
+    onSuccess: () => invalidate('periodicSchedules'),
   })
 }
 
 export function useHistoryJobs(page: number, jobName?: string) {
+  const { scope, enabled } = useScope()
   return useQuery({
-    queryKey: ['historyJobs', page, jobName],
+    queryKey: [...scope, 'historyJobs', page, jobName],
     queryFn: () => api.getHistoryJobs(page, jobName),
+    enabled,
   })
 }
 
 export function useHistoryJobByID(jobId: string | null) {
+  const { scope, enabled } = useScope()
   return useQuery({
-    queryKey: ['historyJob', jobId],
+    queryKey: [...scope, 'historyJob', jobId],
     queryFn: () => api.getHistoryJobByID(jobId!),
-    enabled: !!jobId,
+    enabled: enabled && !!jobId,
   })
 }
 
 export function useRedisInfo() {
-  return useQuery({ queryKey: ['redisInfo'], queryFn: api.getRedisInfo })
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'redisInfo'], queryFn: api.getRedisInfo, enabled })
 }
 
 export function useEnqueueJob() {
-  const qc = useQueryClient()
+  const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.enqueueJob,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['queues'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }) },
+    onSuccess: () => invalidate('queues', 'dashboard'),
+  })
+}
+
+/** Databases available on a workspace's endpoint, with their key counts. */
+export function useDatabases(workspace: string | undefined) {
+  return useQuery({
+    queryKey: ['databases', workspace],
+    queryFn: () => api.getDatabases(workspace!),
+    enabled: !!workspace,
+    // Key counts drift, but not fast enough to be worth the default 5s poll.
+    refetchInterval: 30000,
+  })
+}
+
+/** Work namespaces discovered inside one database of a workspace. */
+export function useNamespaces(workspace: string | undefined, db: number | undefined) {
+  return useQuery({
+    queryKey: ['namespaces', workspace, db],
+    queryFn: () => api.getNamespaces(workspace!, db!),
+    enabled: !!workspace && db !== undefined && db >= 0,
+    refetchInterval: 30000,
   })
 }
