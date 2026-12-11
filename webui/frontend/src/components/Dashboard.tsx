@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import {
   ArrowsClockwise,
   CalendarDots,
+  CheckCircle,
   ClockCounterClockwise,
   Cpu,
   HardDrives,
@@ -32,7 +33,7 @@ export default function Dashboard() {
       <div className="page-wide">
         <PageHeader title="Dashboard" description="What is queued, running and failing." />
         <div className="space-y-4">
-          <div className="skeleton h-36 rounded-3xl" />
+          <div className="skeleton h-28 rounded-xl" />
           <TileSkeleton />
         </div>
       </div>
@@ -51,12 +52,28 @@ export default function Dashboard() {
   const dead = data.dead.count
   const retrying = data.retry.count
   // Dead jobs need a person; retries are worth knowing about but resolve on their own.
-  const headline =
+  const status =
     dead > 0
-      ? `${dead.toLocaleString()} Dead ${dead === 1 ? 'Job' : 'Jobs'}`
+      ? {
+          eyebrow: 'Needs attention',
+          headline: `${dead.toLocaleString()} dead ${dead === 1 ? 'job' : 'jobs'}`,
+          icon: Skull,
+          tile: 'bg-red-500/10 text-red-600 dark:text-red-400',
+        }
       : retrying > 0
-        ? `${retrying.toLocaleString()} ${retrying === 1 ? 'Job' : 'Jobs'} Retrying`
-        : 'All Clear'
+        ? {
+            eyebrow: 'Recovering',
+            headline: `${retrying.toLocaleString()} ${retrying === 1 ? 'job is' : 'jobs are'} retrying`,
+            icon: ArrowsClockwise,
+            tile: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+          }
+        : {
+            eyebrow: 'Right now',
+            headline: 'Everything is running',
+            icon: CheckCircle,
+            tile: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+          }
+  const link = 'font-medium text-accent-dark hover:underline dark:text-accent-light'
   const busiest = [...(queues.data ?? [])].sort((a, b) => b.count - a.count).slice(0, 5)
   const now = Date.now() / 1000
 
@@ -65,33 +82,31 @@ export default function Dashboard() {
       <PageHeader title="Dashboard" description="What is queued, running and failing." />
 
       <div className="space-y-6">
-        <section
-          className="flex flex-wrap items-end justify-between gap-4 rounded-3xl bg-kPrimary p-5 text-white dark:bg-anchor dark:text-kPrimary sm:p-6"
-          aria-live="polite"
-        >
-          <div>
-            <p className="text-sm text-white/60 dark:text-kPrimary/55">{dead > 0 ? 'Needs attention' : 'Right now'}</p>
-            <p className="mt-1 text-[clamp(30px,9vw,40px)] font-bold leading-tight">{headline}</p>
-            <p className="mt-1 text-sm text-white/60 dark:text-kPrimary/55">
-              <Link to="/queues" className="underline">
+        <section className="panel flex flex-wrap items-center gap-x-5 gap-y-4 p-5 sm:p-6" aria-live="polite">
+          <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl ${status.tile}`}>
+            <status.icon weight="fill" className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1 basis-60">
+            <p className="text-2xs font-semibold uppercase tracking-wider text-gray-400 dark:text-neutral-500">
+              {status.eyebrow}
+            </p>
+            <p className="mt-0.5 text-2xl font-semibold leading-tight tracking-tight md:text-3xl">{status.headline}</p>
+            <p className="mt-1.5 text-sm text-gray-500 dark:text-neutral-400">
+              <Link to="/queues" className={link}>
                 {data.queues.jobs.toLocaleString()} queued
               </Link>
               ,{' '}
-              <Link to="/dead" className="underline">
-                {dead.toLocaleString()} dead
+              <Link to="/retry" className={link}>
+                {retrying.toLocaleString()} retrying
               </Link>
               ,{' '}
-              <Link to="/processes" className="underline">
+              <Link to="/processes" className={link}>
                 {data.workers.active} of {plural(data.workers.total, 'worker')} busy
               </Link>
               .
             </p>
           </div>
-          {dead > 0 && (
-            <Button to="/dead" variant="accent" className="dark:!bg-kPrimary dark:!text-white">
-              Review dead jobs
-            </Button>
-          )}
+          {dead > 0 && <Button to="/dead">Review dead jobs</Button>}
         </section>
 
         <section>
@@ -142,14 +157,14 @@ export default function Dashboard() {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             <StatTile
               to="/processes"
-              label="Worker Pools"
+              label="Worker pools"
               value={data.workers.pools.toLocaleString()}
               detail={`${plural(data.workers.total, 'worker')} in total`}
               icon={HardDrives}
             />
             <StatTile
               to="/processes"
-              label="Busy Workers"
+              label="Busy workers"
               value={`${data.workers.active} / ${data.workers.total}`}
               detail={data.workers.total > 0 ? `${Math.round((data.workers.active / data.workers.total) * 100)}% in use` : 'No workers online'}
               icon={Cpu}
@@ -183,7 +198,7 @@ export default function Dashboard() {
                 ))}
               </div>
             ) : (
-              <EmptyState icon={Tray} title="No Queues Yet" text="A queue appears here once a job is enqueued." />
+              <EmptyState icon={Tray} title="No queues yet" text="A queue appears here once a job is enqueued." />
             )}
           </section>
 
@@ -216,7 +231,7 @@ export default function Dashboard() {
             ) : (
               <EmptyState
                 icon={HardDrives}
-                title="No Worker Pools Online"
+                title="No worker pools online"
                 text="Jobs stay queued until a worker pool for this namespace starts."
               />
             )}

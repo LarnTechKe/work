@@ -83,11 +83,11 @@ export default function EnqueueJob() {
   return (
     <div className="page">
       <PageHeader
-        title="Enqueue a Job"
+        title="Enqueue a job"
         description={
           namespace ? (
             <>
-              Adds one job to <span className="font-semibold text-kPrimary dark:text-white">{namespace}</span>.
+              Adds one job to <span className="font-semibold text-ink dark:text-white">{namespace}</span>.
             </>
           ) : (
             'Adds one job to the selected namespace.'
@@ -207,12 +207,12 @@ export default function EnqueueJob() {
           )}
         </div>
 
-        {error && <Banner tone="error" title="Could Not Enqueue the Job">{error}</Banner>}
+        {error && <Banner tone="error" title="Could not enqueue the job">{error}</Banner>}
         {result && (
-          <Banner tone="success" title="Job Enqueued">
-            <span className="font-medium text-kPrimary dark:text-white">{result.name}</span> was added with ID{' '}
+          <Banner tone="success" title="Job enqueued">
+            <span className="font-medium text-ink dark:text-white">{result.name}</span> was added with ID{' '}
             <span className="font-mono">{result.id}</span>. See it under{' '}
-            <Link to={result.delayed ? '/scheduled' : '/queues'} className="font-medium text-kPrimary underline dark:text-white">
+            <Link to={result.delayed ? '/scheduled' : '/queues'} className="font-medium text-ink underline dark:text-white">
               {result.delayed ? 'Scheduled' : 'Queues'}
             </Link>
             .

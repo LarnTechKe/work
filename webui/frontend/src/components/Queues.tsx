@@ -58,7 +58,7 @@ export default function Queues() {
             },
           ]}
           data={queues}
-          empty={{ icon: Tray, title: 'No Queues Yet', text: 'A queue appears here once a job is enqueued.' }}
+          empty={{ icon: Tray, title: 'No queues yet', text: 'A queue appears here once a job is enqueued.' }}
         />
       )}
     </div>

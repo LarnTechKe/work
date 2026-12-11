@@ -15,9 +15,9 @@ export default function Chip({
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
         active
-          ? 'border-kPrimary bg-kPrimary text-white dark:border-accent dark:bg-accent dark:text-ink'
+          ? 'border-accent bg-accent/10 text-accent-dark dark:bg-accent/20 dark:text-accent-light'
           : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800'
       }`}
     >

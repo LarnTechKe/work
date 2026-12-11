@@ -5,5 +5,5 @@
   var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
   var meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute('content', dark ? '#0B0E0D' : '#F5FAF7')
+  if (meta) meta.setAttribute('content', dark ? '#0B0C13' : '#F7F7FB')
 })()

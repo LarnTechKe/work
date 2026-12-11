@@ -49,7 +49,7 @@ export default function Processes() {
           onChange={setTab}
           items={[
             { label: 'Pools', value: 'pools', count: poolCount },
-            { label: 'Busy Workers', value: 'busy', count: busyCount },
+            { label: 'Busy workers', value: 'busy', count: busyCount },
           ]}
         />
       </div>
@@ -83,7 +83,7 @@ export default function Processes() {
           onRowClick={setSelectedPool}
           empty={{
             icon: HardDrives,
-            title: 'No Worker Pools Online',
+            title: 'No worker pools online',
             text: 'Jobs stay queued until a worker pool for this namespace starts.',
           }}
         />
@@ -120,7 +120,7 @@ export default function Processes() {
           ]}
           data={busy.data ?? []}
           onRowClick={setSelectedWorker}
-          empty={{ icon: Cpu, title: 'No Workers Are Busy', text: 'Every worker is idle and waiting for a job.' }}
+          empty={{ icon: Cpu, title: 'No workers are busy', text: 'Every worker is idle and waiting for a job.' }}
         />
       )}
 
@@ -142,7 +142,7 @@ export default function Processes() {
                 { label: 'Last heartbeat', value: `${formatTime(selectedPool.heartbeat_at)} (${timeAgo(selectedPool.heartbeat_at)})` },
               ]}
             />
-            <Section label="Job Types">
+            <Section label="Job types">
               <JobTypes names={selectedPool.job_names} />
             </Section>
             <Section label={`Worker IDs (${selectedPool.worker_ids?.length ?? 0})`}>

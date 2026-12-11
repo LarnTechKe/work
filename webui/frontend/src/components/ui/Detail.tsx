@@ -26,10 +26,10 @@ export function Section({ label, children }: { label: string; children: ReactNod
 export function CodeBlock({ children, tone = 'neutral' }: { children: string; tone?: 'neutral' | 'error' }) {
   return (
     <pre
-      className={`code overflow-x-auto whitespace-pre-wrap break-words rounded-xl border p-4 ${
+      className={`code overflow-x-auto whitespace-pre-wrap break-words rounded-lg border p-4 ${
         tone === 'error'
           ? 'border-red-500/20 bg-red-500/5 text-red-700 dark:text-red-400'
-          : 'border-gray-200 bg-gray-50 text-kPrimary dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200'
+          : 'border-gray-200 bg-gray-50 text-ink dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200'
       }`}
     >
       {children}

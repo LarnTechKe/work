@@ -1,48 +1,45 @@
 /** @type {import('tailwindcss').Config} */
-// Navy text on green-tinted light surfaces; charcoal surfaces with a green
-// accent in dark mode. Flat throughout: borders separate, shadows do not.
+// Ink text on cool, faintly violet surfaces, with one violet accent that marks
+// where you are and what to press. Flat throughout: borders separate, shadows do not.
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   darkMode: 'class',
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
-        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        sans: ['"Geist Variable"', 'system-ui', 'sans-serif'],
+        mono: ['"Geist Mono Variable"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       colors: {
-        accent: { DEFAULT: '#18D26E', light: '#4ae08e', dark: '#12a557' },
-        kPrimary: { DEFAULT: '#10263E', light: '#1a3a5c', dark: '#0a1829' },
-        // 50-200 are the green-tinted light surfaces; 300 and up are text greys.
+        accent: { DEFAULT: '#5B4BE6', light: '#A79DFF', dark: '#4536C9' },
+        ink: '#171A2B',
+        // Light surfaces (50-200) and text greys (300 and up), all slightly cool.
         gray: {
-          50: '#F5FAF7',
-          100: '#EDF3EF',
-          200: '#E1EAE4',
-          300: '#d1d5db',
-          400: '#9ca3af',
-          500: '#6b7280',
-          600: '#4b5563',
-          700: '#374151',
-          800: '#1f2937',
-          900: '#111827',
+          50: '#F7F7FB',
+          100: '#EFF0F6',
+          200: '#E2E4EE',
+          300: '#CDD0DC',
+          400: '#9A9FB1',
+          500: '#6B7084',
+          600: '#4C5165',
+          700: '#373B4D',
+          800: '#222536',
+          900: '#141624',
         },
         // Dark surfaces: 950 page, 900 card, 800 divider and hover, 700 strong border.
         neutral: {
-          50: '#F5F7F6',
-          100: '#ECEFED',
-          200: '#DADFDC',
-          300: '#BEC5C1',
-          400: '#9AA39E',
-          500: '#6E7772',
-          600: '#4A524D',
-          700: '#2F3532',
-          800: '#202523',
-          900: '#151917',
-          950: '#0B0E0D',
+          50: '#F5F6FA',
+          100: '#ECEDF3',
+          200: '#DADCE6',
+          300: '#BDC0CF',
+          400: '#989CB0',
+          500: '#6C7086',
+          600: '#494D61',
+          700: '#2E3142',
+          800: '#1F2130',
+          900: '#14151F',
+          950: '#0B0C13',
         },
-        // The summary card in dark mode, and the text that sits on green.
-        anchor: '#F3F6F4',
-        ink: '#0E1A14',
       },
       fontSize: {
         '2xs': ['0.6875rem', { lineHeight: '1rem' }],

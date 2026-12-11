@@ -34,7 +34,7 @@ export default function RedisInfo() {
                 detail={`${data.uptime_seconds.toLocaleString()} seconds`}
                 icon={Timer}
               />
-              <StatTile label="Connected Clients" value={data.connected_clients.toLocaleString()} icon={Users} />
+              <StatTile label="Connected clients" value={data.connected_clients.toLocaleString()} icon={Users} />
             </div>
           </section>
 
@@ -42,14 +42,14 @@ export default function RedisInfo() {
             <h2 className="group-label">Memory and Keys</h2>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
               <StatTile
-                label="Memory Used"
+                label="Memory used"
                 value={data.used_memory_human}
                 detail={`Peak ${data.used_memory_peak_human}`}
                 icon={Memory}
               />
-              <StatTile label="Keys in This Database" value={data.db_keys.toLocaleString()} icon={Key} />
+              <StatTile label="Keys in this database" value={data.db_keys.toLocaleString()} icon={Key} />
               <StatTile
-                label="Key Hit Rate"
+                label="Key hit rate"
                 value={hitRate}
                 detail={`${data.keyspace_hits.toLocaleString()} hits, ${data.keyspace_misses.toLocaleString()} misses`}
                 icon={Target}
@@ -61,12 +61,12 @@ export default function RedisInfo() {
             <h2 className="group-label">Throughput</h2>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
               <StatTile
-                label="Commands per Second"
+                label="Commands per second"
                 value={data.instantaneous_ops_per_sec.toLocaleString()}
                 icon={Lightning}
               />
               <StatTile
-                label="Commands Since Start"
+                label="Commands since start"
                 value={data.total_commands_processed.toLocaleString()}
                 icon={Gauge}
               />

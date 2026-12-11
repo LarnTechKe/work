@@ -73,7 +73,7 @@ export default function RetryJobs() {
           ]}
           data={jobs}
           onRowClick={setSelected}
-          empty={{ icon: ArrowsClockwise, title: 'Nothing Is Retrying', text: 'A job that fails shows up here until its next attempt.' }}
+          empty={{ icon: ArrowsClockwise, title: 'Nothing is retrying', text: 'A job that fails shows up here until its next attempt.' }}
         />
       )}
 
@@ -100,7 +100,7 @@ export default function RetryJobs() {
 
       <ConfirmDialog
         open={!!confirm}
-        title="Delete This Job?"
+        title="Delete this job?"
         message="It leaves the retry queue and will not run again."
         confirmLabel="Delete job"
         onConfirm={handleDelete}

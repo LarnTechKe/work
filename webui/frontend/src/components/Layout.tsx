@@ -13,7 +13,7 @@ function ContextTrail() {
 
   return (
     <p className="min-w-0 truncate text-sm text-gray-500 dark:text-neutral-400">
-      <span className="font-semibold text-kPrimary dark:text-white">{context.workspace}</span>
+      <span className="font-semibold text-ink dark:text-white">{context.workspace}</span>
       <span className="mx-2 text-gray-300 dark:text-neutral-700" aria-hidden="true">/</span>
       {namespace}
       <span className="mx-2 text-gray-300 dark:text-neutral-700" aria-hidden="true">/</span>
@@ -38,7 +38,7 @@ export default function Layout() {
       {menuOpen && (
         <div className="fixed inset-0 z-40 md:hidden">
           <div
-            className="fixed inset-0 animate-fade-in bg-kPrimary/40 dark:bg-black/70"
+            className="fixed inset-0 animate-fade-in bg-ink/40 dark:bg-black/70"
             onClick={() => setMenuOpen(false)}
             aria-hidden="true"
           />
@@ -55,7 +55,7 @@ export default function Layout() {
               type="button"
               aria-label="Open menu"
               onClick={() => setMenuOpen(true)}
-              className="-ml-2 rounded-lg p-2 text-kPrimary hover:bg-gray-100 dark:text-white dark:hover:bg-neutral-800 md:hidden"
+              className="-ml-2 rounded-lg p-2 text-ink hover:bg-gray-100 dark:text-white dark:hover:bg-neutral-800 md:hidden"
             >
               <List className="h-6 w-6" />
             </button>
@@ -71,8 +71,8 @@ export default function Layout() {
                 title="Every page refreshes on its own every 5 seconds."
               >
                 <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-accent" />
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                 </span>
                 Live
               </span>

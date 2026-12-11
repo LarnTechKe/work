@@ -6,10 +6,10 @@ import { groups } from './nav'
 export function Brand() {
   return (
     <NavLink to="/" className="flex items-center gap-2.5 rounded-md" aria-label="Enviar home">
-      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-kPrimary text-accent dark:bg-accent dark:text-ink">
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white">
         <PaperPlaneTilt weight="fill" className="h-[18px] w-[18px]" aria-hidden="true" />
       </span>
-      <span className="text-[15px] font-semibold tracking-tight text-kPrimary dark:text-white">Enviar</span>
+      <span className="text-[15px] font-semibold tracking-tight text-ink dark:text-white">Enviar</span>
     </NavLink>
   )
 }
@@ -39,8 +39,8 @@ export default function SideNav({ onNavigate }: { onNavigate?: () => void }) {
                   className={({ isActive }) =>
                     `flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
                       isActive
-                        ? 'bg-gray-100 font-semibold text-kPrimary dark:bg-neutral-800 dark:text-white'
-                        : 'font-medium text-gray-600 hover:bg-gray-100 hover:text-kPrimary dark:text-neutral-400 dark:hover:bg-neutral-900 dark:hover:text-white'
+                        ? 'bg-accent/10 font-semibold text-accent-dark dark:bg-accent/20 dark:text-accent-light'
+                        : 'font-medium text-gray-600 hover:bg-gray-100 hover:text-ink dark:text-neutral-400 dark:hover:bg-neutral-900 dark:hover:text-white'
                     }`
                   }
                 >

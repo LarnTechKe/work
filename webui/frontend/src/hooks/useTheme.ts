@@ -41,7 +41,7 @@ export function useTheme() {
     document.documentElement.classList.toggle('dark', dark)
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', dark ? '#0B0E0D' : '#F5FAF7')
+      ?.setAttribute('content', dark ? '#0B0C13' : '#F7F7FB')
   }, [dark])
 
   const toggle = useCallback(() => {

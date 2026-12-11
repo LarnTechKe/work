@@ -148,7 +148,7 @@ export default function Schedules() {
           onRowClick={setSelected}
           empty={{
             icon: CalendarDots,
-            title: 'No Schedules Yet',
+            title: 'No schedules yet',
             text: 'Create one to enqueue a job on a cron schedule, without redeploying a worker.',
           }}
         />
@@ -156,7 +156,7 @@ export default function Schedules() {
 
       <Modal
         open={showForm}
-        title="New Schedule"
+        title="New schedule"
         description="Enqueues a job every time the cron expression matches."
         onClose={closeForm}
         footer={
@@ -231,7 +231,7 @@ export default function Schedules() {
             <p className="field-hint">Optional. A JSON object passed to the job each time it runs.</p>
           </div>
 
-          {formError && <Banner tone="error" title="Could Not Create the Schedule">{formError}</Banner>}
+          {formError && <Banner tone="error" title="Could not create the schedule">{formError}</Banner>}
         </form>
       </Modal>
 
@@ -289,7 +289,7 @@ export default function Schedules() {
 
       <ConfirmDialog
         open={!!confirmDelete}
-        title="Delete This Schedule?"
+        title="Delete this schedule?"
         message={`"${confirmDelete}" stops enqueueing its job. Jobs it already enqueued still run.`}
         confirmLabel="Delete schedule"
         onConfirm={() => {

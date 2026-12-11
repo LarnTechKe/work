@@ -1,11 +1,11 @@
-/* Plus Jakarta Sans is self-hosted through @fontsource (imported in main.tsx). */
+/* Geist and Geist Mono are self-hosted through @fontsource (imported in main.tsx). */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --scrollbar-thumb: rgba(16, 38, 62, 0.22);
-  --scrollbar-thumb-hover: rgba(16, 38, 62, 0.4);
+  --scrollbar-thumb: rgba(23, 26, 43, 0.2);
+  --scrollbar-thumb-hover: rgba(23, 26, 43, 0.38);
 }
 
 .dark {
@@ -48,13 +48,13 @@
   }
 
   body {
-    @apply bg-gray-50 font-sans text-kPrimary dark:bg-neutral-950 dark:text-white;
+    @apply bg-gray-50 font-sans text-ink dark:bg-neutral-950 dark:text-white;
     font-variant-numeric: tabular-nums;
     min-height: 100dvh;
   }
 
   h1, h2, h3, h4 {
-    @apply font-semibold tracking-[-0.015em] text-kPrimary dark:text-white;
+    @apply font-semibold tracking-[-0.02em] text-ink dark:text-white;
   }
 
   :focus-visible {
@@ -62,7 +62,7 @@
   }
 
   ::selection {
-    @apply bg-accent/20 text-kPrimary dark:bg-accent/30 dark:text-white;
+    @apply bg-accent/20 text-ink dark:bg-accent/30 dark:text-white;
   }
 }
 
@@ -76,7 +76,7 @@
 
   /* Bordered surface. Lists sit in .panel with .row children. */
   .panel {
-    @apply overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-neutral-800 dark:bg-neutral-900;
+    @apply overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-neutral-800 dark:bg-neutral-900;
   }
   .row {
     @apply flex w-full items-center gap-3 border-b border-gray-100 px-4 py-3.5 text-left last:border-b-0 dark:border-neutral-800;
@@ -91,7 +91,7 @@
   }
 
   .field-label {
-    @apply mb-1.5 block text-sm font-medium text-kPrimary/80 dark:text-neutral-300;
+    @apply mb-1.5 block text-sm font-medium text-ink/80 dark:text-neutral-300;
   }
   .field-hint {
     @apply mt-1.5 text-xs text-gray-500 dark:text-neutral-400;
@@ -99,7 +99,7 @@
 
   /* 16px text on phones stops iOS zooming on focus. */
   .input {
-    @apply block w-full min-h-[44px] rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-base text-kPrimary;
+    @apply block w-full min-h-[44px] rounded-lg border border-gray-200 bg-white px-3.5 py-2.5 text-base text-ink;
     @apply placeholder:text-gray-400 transition-colors hover:border-gray-300;
     @apply focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent/15;
     @apply disabled:cursor-not-allowed disabled:bg-gray-50 disabled:opacity-60;
@@ -108,7 +108,7 @@
   }
   /* The sidebar pickers: same field, tighter. */
   .input-sm {
-    @apply input min-h-[36px] rounded-lg px-2.5 py-1.5 text-sm sm:text-[13px];
+    @apply input min-h-[36px] rounded-md px-2.5 py-1.5 text-sm sm:text-[13px];
   }
 
   .skeleton {
@@ -116,6 +116,6 @@
   }
 
   .code {
-    @apply font-mono text-[12.5px] leading-relaxed;
+    @apply font-mono text-xs leading-relaxed;
   }
 }

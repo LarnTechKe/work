@@ -22,13 +22,13 @@ export default function Banner({
   return (
     <div
       role={tone === 'error' || tone === 'warning' ? 'alert' : 'status'}
-      className="flex items-start gap-3 rounded-2xl border border-gray-200 bg-white py-3.5 pl-4 pr-4 dark:border-neutral-800 dark:bg-neutral-900"
+      className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white py-3.5 pl-4 pr-4 dark:border-neutral-800 dark:bg-neutral-900"
     >
-      <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${t.tile}`}>
+      <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${t.tile}`}>
         <t.icon className="h-[18px] w-[18px]" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1 pt-0.5">
-        {title && <p className="text-sm font-semibold text-kPrimary dark:text-white">{title}</p>}
+        {title && <p className="text-sm font-semibold text-ink dark:text-white">{title}</p>}
         {children && (
           <div className={`text-[13px] leading-relaxed text-gray-500 dark:text-neutral-400 ${title ? 'mt-0.5' : ''}`}>
             {children}

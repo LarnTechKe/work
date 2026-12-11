@@ -49,10 +49,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={item.id}
             role={item.tone === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto max-w-sm animate-slide-in-up rounded-[14px] px-4 py-3 text-sm font-medium ${
+            className={`pointer-events-auto max-w-sm animate-slide-in-up rounded-lg px-4 py-3 text-sm font-medium ${
               item.tone === 'error'
                 ? 'bg-red-700 text-white'
-                : 'bg-kPrimary text-white dark:bg-anchor dark:text-kPrimary'
+                : 'bg-ink text-white dark:bg-white dark:text-ink'
             }`}
           >
             {item.message}

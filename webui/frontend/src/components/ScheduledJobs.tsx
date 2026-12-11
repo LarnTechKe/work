@@ -89,7 +89,7 @@ export default function ScheduledJobs() {
           ]}
           data={jobs}
           onRowClick={setSelected}
-          empty={{ icon: Timer, title: 'Nothing Is Scheduled', text: 'Jobs enqueued with a delay wait here until their time comes.' }}
+          empty={{ icon: Timer, title: 'Nothing is scheduled', text: 'Jobs enqueued with a delay wait here until their time comes.' }}
         />
       )}
 
@@ -116,7 +116,7 @@ export default function ScheduledJobs() {
 
       <ConfirmDialog
         open={!!confirm}
-        title="Delete This Job?"
+        title="Delete this job?"
         message="It will not run at its scheduled time."
         confirmLabel="Delete job"
         onConfirm={handleDelete}

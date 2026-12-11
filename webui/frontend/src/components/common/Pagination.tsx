@@ -38,10 +38,10 @@ export default function Pagination({ page, totalItems, pageSize = 20, onPageChan
             type="button"
             aria-current={p === page ? 'page' : undefined}
             onClick={() => onPageChange(p)}
-            className={`h-8 min-w-8 rounded-lg px-2 text-xs font-semibold transition-colors ${
+            className={`h-8 min-w-8 rounded-md px-2 text-xs font-semibold transition-colors ${
               p === page
-                ? 'bg-kPrimary text-white dark:bg-accent dark:text-ink'
-                : 'text-gray-500 hover:bg-gray-100 hover:text-kPrimary dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white'
+                ? 'bg-accent/10 text-accent-dark dark:bg-accent/20 dark:text-accent-light'
+                : 'text-gray-500 hover:bg-gray-100 hover:text-ink dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white'
             }`}
           >
             {p}

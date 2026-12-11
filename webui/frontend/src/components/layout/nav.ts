@@ -43,6 +43,6 @@ export const groups: { label: string; items: NavItem[] }[] = [
   },
   {
     label: 'Actions',
-    items: [{ to: '/enqueue', label: 'Enqueue a Job', icon: PaperPlaneTilt }],
+    items: [{ to: '/enqueue', label: 'Enqueue a job', icon: PaperPlaneTilt }],
   },
 ]

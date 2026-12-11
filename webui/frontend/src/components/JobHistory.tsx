@@ -106,12 +106,12 @@ export default function JobHistory() {
             searching
               ? {
                   icon: MagnifyingGlass,
-                  title: 'No Job With That ID',
+                  title: 'No job with that ID',
                   text: 'Check the ID is complete. History only keeps jobs for 15 days.',
                 }
               : {
                   icon: ClockCounterClockwise,
-                  title: 'No History Yet',
+                  title: 'No history yet',
                   text: 'Jobs appear here once a worker has finished them.',
                 }
           }

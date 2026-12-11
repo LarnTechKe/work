@@ -31,14 +31,14 @@ function CloseButton({ onClose }: { onClose: () => void }) {
       type="button"
       aria-label="Close"
       onClick={onClose}
-      className="shrink-0 rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-kPrimary dark:hover:bg-neutral-800 dark:hover:text-white"
+      className="shrink-0 rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-ink dark:hover:bg-neutral-800 dark:hover:text-white"
     >
       <X className="h-5 w-5" />
     </button>
   )
 }
 
-const backdrop = 'fixed inset-0 animate-fade-in bg-kPrimary/40 dark:bg-black/70'
+const backdrop = 'fixed inset-0 animate-fade-in bg-ink/40 dark:bg-black/70'
 
 /** Side panel for the detail of one row. Full width on phones. */
 export function Drawer({
@@ -118,7 +118,7 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`relative flex max-h-[92dvh] w-full animate-slide-in-up flex-col rounded-t-3xl bg-white outline-none dark:bg-neutral-900 sm:rounded-2xl sm:border sm:border-gray-200 sm:dark:border-neutral-800 ${
+        className={`relative flex max-h-[92dvh] w-full animate-slide-in-up flex-col rounded-t-2xl bg-white outline-none dark:bg-neutral-900 sm:rounded-xl sm:border sm:border-gray-200 sm:dark:border-neutral-800 ${
           size === 'sm' ? 'sm:max-w-sm' : 'sm:max-w-lg'
         }`}
       >

@@ -41,16 +41,16 @@ export default function DeadJobs() {
   const count = data?.count || 0
 
   const dialogs: Record<ConfirmAction['type'], { title: string; message: string; label: string; variant: 'danger' | 'primary' }> = {
-    delete: { title: 'Delete This Job?', message: 'It is removed for good and cannot be retried later.', label: 'Delete job', variant: 'danger' },
-    retry: { title: 'Retry This Job?', message: 'It goes back on its queue and runs as soon as a worker is free.', label: 'Retry job', variant: 'primary' },
+    delete: { title: 'Delete this job?', message: 'It is removed for good and cannot be retried later.', label: 'Delete job', variant: 'danger' },
+    retry: { title: 'Retry this job?', message: 'It goes back on its queue and runs as soon as a worker is free.', label: 'Retry job', variant: 'primary' },
     deleteAll: {
-      title: `Delete All ${count.toLocaleString()} Dead Jobs?`,
+      title: `Delete all ${count.toLocaleString()} dead jobs?`,
       message: 'Every dead job in this namespace is removed for good. This cannot be undone.',
       label: 'Delete all',
       variant: 'danger',
     },
     retryAll: {
-      title: `Retry All ${count.toLocaleString()} Dead Jobs?`,
+      title: `Retry all ${count.toLocaleString()} dead jobs?`,
       message: 'Every dead job in this namespace goes back on its queue.',
       label: 'Retry all',
       variant: 'primary',
@@ -126,7 +126,7 @@ export default function DeadJobs() {
           ]}
           data={jobs}
           onRowClick={setSelected}
-          empty={{ icon: CheckCircle, title: 'No Dead Jobs', text: 'A job lands here when it has failed more times than it is allowed to retry.' }}
+          empty={{ icon: CheckCircle, title: 'No dead jobs', text: 'A job lands here when it has failed more times than it is allowed to retry.' }}
         />
       )}
 

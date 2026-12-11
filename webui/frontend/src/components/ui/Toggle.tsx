@@ -23,7 +23,7 @@ export default function Toggle({
         aria-label={label}
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-          checked ? 'bg-kPrimary dark:bg-accent' : 'bg-gray-200 dark:bg-neutral-700'
+          checked ? 'bg-accent' : 'bg-gray-200 dark:bg-neutral-700'
         }`}
       >
         <span

@@ -7,7 +7,7 @@ const tones: Record<Tone | 'brand', string> = {
   warning: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
   error: 'bg-red-500/10 text-red-600 dark:text-red-400',
   info: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
-  brand: 'bg-kPrimary text-white dark:bg-accent dark:text-ink',
+  brand: 'bg-accent text-white',
 }
 const sizes = { sm: 'h-8 w-8', md: 'h-10 w-10' }
 const iconSizes = { sm: 'h-4 w-4', md: 'h-[18px] w-[18px]' }
@@ -23,7 +23,7 @@ export default function IconTile({
   size?: 'sm' | 'md'
 }) {
   return (
-    <div className={`flex shrink-0 items-center justify-center rounded-xl ${sizes[size]} ${tones[tone]}`}>
+    <div className={`flex shrink-0 items-center justify-center rounded-lg ${sizes[size]} ${tones[tone]}`}>
       <IconComponent className={iconSizes[size]} aria-hidden="true" />
     </div>
   )

@@ -2,27 +2,25 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { Icon } from '@phosphor-icons/react'
 
-// Flat buttons. Primary is navy in light mode and green with near-black text
-// in dark mode (white on the green fails contrast).
-type Variant = 'primary' | 'accent' | 'outline' | 'ghost' | 'danger' | 'danger-ghost'
+// Flat buttons. Primary is the one accent-coloured thing on a screen.
+type Variant = 'primary' | 'outline' | 'ghost' | 'danger' | 'danger-ghost'
 type Size = 'xs' | 'sm' | 'md'
 
 const sizes: Record<Size, string> = {
-  xs: 'h-8 px-3 text-xs gap-1.5 rounded-lg',
+  xs: 'h-8 px-3 text-xs gap-1.5 rounded-md',
   sm: 'h-9 px-3.5 text-sm gap-1.5 rounded-lg',
-  md: 'h-10 px-4 text-sm gap-2 rounded-xl',
+  md: 'h-10 px-4 text-sm gap-2 rounded-lg',
 }
 const iconOnlySizes: Record<Size, string> = {
-  xs: 'h-8 w-8 rounded-lg',
+  xs: 'h-8 w-8 rounded-md',
   sm: 'h-9 w-9 rounded-lg',
-  md: 'h-10 w-10 rounded-xl',
+  md: 'h-10 w-10 rounded-lg',
 }
 const variants: Record<Variant, string> = {
-  primary: 'bg-kPrimary text-white hover:bg-kPrimary/90 dark:bg-accent dark:text-ink dark:hover:bg-accent/90',
-  accent: 'bg-accent text-ink hover:bg-accent/90',
+  primary: 'bg-accent text-white hover:bg-accent-dark',
   outline:
-    'border border-gray-200 bg-white text-kPrimary hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800',
-  ghost: 'text-kPrimary hover:bg-kPrimary/5 dark:text-neutral-200 dark:hover:bg-neutral-800',
+    'border border-gray-200 bg-white text-ink hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800',
+  ghost: 'text-ink hover:bg-gray-100 dark:text-neutral-200 dark:hover:bg-neutral-800',
   danger: 'bg-red-600 text-white hover:bg-red-700',
   'danger-ghost': 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10',
 }
@@ -55,7 +53,7 @@ export default function Button({
   ...rest
 }: Props) {
   const classes = [
-    'inline-flex shrink-0 items-center justify-center whitespace-nowrap font-semibold transition-colors',
+    'inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors',
     'disabled:cursor-not-allowed disabled:opacity-50',
     iconOnly ? iconOnlySizes[size] : sizes[size],
     variants[variant],
