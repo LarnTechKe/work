@@ -1,8 +1,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import '@fontsource-variable/plus-jakarta-sans'
 import App from './App'
 import { WorkspaceProvider } from './context/WorkspaceContext'
+import { ToastProvider } from './components/ui/Toast'
 import './index.css'
 
 const queryClient = new QueryClient({
@@ -18,7 +20,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <WorkspaceProvider>
-        <App />
+        <ToastProvider>
+          <App />
+        </ToastProvider>
       </WorkspaceProvider>
     </QueryClientProvider>
   </StrictMode>,

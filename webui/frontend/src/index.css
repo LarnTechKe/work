@@ -1,56 +1,121 @@
+/* Plus Jakarta Sans is self-hosted through @fontsource (imported in main.tsx). */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --scrollbar-thumb: rgba(16, 38, 62, 0.22);
+  --scrollbar-thumb-hover: rgba(16, 38, 62, 0.4);
+}
+
+.dark {
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.35);
+}
+
 @layer base {
+  * {
+    @apply border-gray-200 dark:border-neutral-800;
+  }
+
+  /* One thin scrollbar line, no track. */
+  ::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+  }
+
+  html {
+    @apply bg-gray-50 dark:bg-neutral-950;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
   body {
-    @apply antialiased;
+    @apply bg-gray-50 font-sans text-kPrimary dark:bg-neutral-950 dark:text-white;
+    font-variant-numeric: tabular-nums;
+    min-height: 100dvh;
+  }
+
+  h1, h2, h3, h4 {
+    @apply font-semibold tracking-[-0.015em] text-kPrimary dark:text-white;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent/40 ring-offset-2 ring-offset-white dark:ring-offset-neutral-950;
+  }
+
+  ::selection {
+    @apply bg-accent/20 text-kPrimary dark:bg-accent/30 dark:text-white;
   }
 }
 
 @layer components {
-  .card {
-    @apply bg-white rounded-xl border border-gray-100 shadow-sm
-           dark:bg-gray-900 dark:border-gray-800;
+  .page {
+    @apply mx-auto w-full max-w-3xl px-4 py-5 sm:px-6 md:py-6;
   }
-  .card-hover {
-    @apply card transition-all duration-200
-           hover:shadow-md hover:border-gray-200 hover:-translate-y-0.5
-           dark:hover:border-gray-700 dark:hover:shadow-gray-900/40;
+  .page-wide {
+    @apply mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 md:py-6;
   }
-  .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg
-           bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800
-           transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+
+  /* Bordered surface. Lists sit in .panel with .row children. */
+  .panel {
+    @apply overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-neutral-800 dark:bg-neutral-900;
   }
-  .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg
-           bg-white text-gray-700 border border-gray-200 hover:bg-gray-50 active:bg-gray-100
-           dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-700 dark:active:bg-gray-700
-           transition-colors;
+  .row {
+    @apply flex w-full items-center gap-3 border-b border-gray-100 px-4 py-3.5 text-left last:border-b-0 dark:border-neutral-800;
   }
-  .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg
-           bg-red-600 text-white hover:bg-red-700 active:bg-red-800 transition-colors;
+  .row-link {
+    @apply row transition-colors hover:bg-gray-50 active:bg-gray-50 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800;
   }
-  .btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md
-           text-gray-600 hover:bg-gray-100 active:bg-gray-200
-           dark:text-gray-400 dark:hover:bg-gray-800 dark:active:bg-gray-700
-           transition-colors;
+
+  /* 11px uppercase label above a group. */
+  .group-label {
+    @apply mb-2 px-1 text-2xs font-semibold uppercase tracking-wider text-gray-400 dark:text-neutral-500;
   }
+
+  .field-label {
+    @apply mb-1.5 block text-sm font-medium text-kPrimary/80 dark:text-neutral-300;
+  }
+  .field-hint {
+    @apply mt-1.5 text-xs text-gray-500 dark:text-neutral-400;
+  }
+
+  /* 16px text on phones stops iOS zooming on focus. */
   .input {
-    @apply w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm
-           text-gray-900 placeholder-gray-400
-           focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500
-           dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
-           dark:focus:ring-indigo-400/20 dark:focus:border-indigo-400
-           transition-colors;
+    @apply block w-full min-h-[44px] rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-base text-kPrimary;
+    @apply placeholder:text-gray-400 transition-colors hover:border-gray-300;
+    @apply focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent/15;
+    @apply disabled:cursor-not-allowed disabled:bg-gray-50 disabled:opacity-60;
+    @apply dark:border-neutral-700 dark:bg-neutral-900 dark:text-white dark:placeholder:text-neutral-500 dark:hover:border-neutral-600 dark:disabled:bg-neutral-800;
+    @apply sm:text-sm;
   }
-  .label {
-    @apply block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5;
+  /* The sidebar pickers: same field, tighter. */
+  .input-sm {
+    @apply input min-h-[36px] rounded-lg px-2.5 py-1.5 text-sm sm:text-[13px];
   }
-  .page-title {
-    @apply text-2xl font-semibold text-gray-900 dark:text-gray-100 tracking-tight;
+
+  .skeleton {
+    @apply animate-pulse rounded-md bg-gray-100 dark:bg-neutral-800;
+  }
+
+  .code {
+    @apply font-mono text-[12.5px] leading-relaxed;
   }
 }

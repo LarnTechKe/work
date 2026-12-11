@@ -33,3 +33,6 @@ workspaces.yaml
 workspaces.yml
 workspaces.local.*
 !workspaces.example.yaml
+
+# Installed by npm; the Docker build runs npm ci.
+node_modules/

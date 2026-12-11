@@ -1,58 +1,66 @@
+import { Tray } from '@phosphor-icons/react'
 import { useQueues } from '../hooks/useApi'
+import { formatDuration, plural } from '../lib/format'
 import DataTable from './common/DataTable'
+import PageHeader from './ui/PageHeader'
+import Pill, { type Tone } from './ui/Pill'
+import { ErrorState } from './ui/EmptyState'
+import { ListSkeleton } from './ui/Skeleton'
 import type { Queue } from '../api/types'
 
-function formatLatency(seconds: number): string {
-  if (seconds <= 0) return '-'
-  if (seconds < 60) return `${seconds}s`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
-}
-
-function latencyColor(seconds: number): string {
-  if (seconds <= 0) return 'text-gray-300 dark:text-gray-600'
-  if (seconds < 10) return 'text-green-600 dark:text-green-400'
-  if (seconds < 60) return 'text-amber-600 dark:text-amber-400'
-  return 'text-red-600 dark:text-red-400'
+// How long the oldest job has waited: fine under 10s, slow under a minute, backed up beyond.
+function latencyTone(seconds: number): Tone {
+  if (seconds < 10) return 'success'
+  if (seconds < 60) return 'warning'
+  return 'error'
 }
 
 export default function Queues() {
-  const { data, isLoading, error } = useQueues()
-
-  if (isLoading) return <div className="card p-12 text-center text-gray-400 dark:text-gray-500">Loading queues...</div>
-  if (error) return <div className="card p-12 text-center text-red-500">Error loading queues</div>
+  const { data, isLoading, error, refetch } = useQueues()
+  const queues = data ?? []
+  const jobs = queues.reduce((sum, q) => sum + q.count, 0)
 
   return (
-    <DataTable<Queue>
-      columns={[
-        {
-          header: 'Job Name',
-          accessor: (q) => (
-            <div className="flex items-center gap-2.5">
-              <div className="w-2 h-2 rounded-full bg-blue-400" />
-              <span className="font-medium text-gray-900 dark:text-gray-100">{q.job_name}</span>
-            </div>
-          ),
-        },
-        {
-          header: 'Queued',
-          accessor: (q) => (
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-              {q.count.toLocaleString()}
-            </span>
-          ),
-        },
-        {
-          header: 'Latency',
-          accessor: (q) => (
-            <span className={`font-mono text-xs font-medium ${latencyColor(q.latency)}`}>
-              {formatLatency(q.latency)}
-            </span>
-          ),
-        },
-      ]}
-      data={data || []}
-      emptyMessage="No queues found"
-    />
+    <div className="page-wide">
+      <PageHeader
+        title="Queues"
+        description={
+          data
+            ? `${plural(jobs, 'job')} waiting across ${plural(queues.length, 'queue')}.`
+            : 'Jobs waiting for a worker, by job name.'
+        }
+      />
+
+      {isLoading ? (
+        <ListSkeleton />
+      ) : error ? (
+        <ErrorState error={error} onRetry={() => refetch()} />
+      ) : (
+        <DataTable<Queue>
+          rowKey={(q) => q.job_name}
+          columns={[
+            { header: 'Job Name', accessor: (q) => <span className="font-medium">{q.job_name}</span> },
+            {
+              header: 'Oldest Waiting',
+              accessor: (q) =>
+                q.latency > 0 ? (
+                  <Pill tone={latencyTone(q.latency)} dot>
+                    {formatDuration(q.latency)}
+                  </Pill>
+                ) : (
+                  <span className="text-gray-300 dark:text-neutral-600">-</span>
+                ),
+            },
+            {
+              header: 'Queued',
+              align: 'right',
+              accessor: (q) => <span className="font-semibold">{q.count.toLocaleString()}</span>,
+            },
+          ]}
+          data={queues}
+          empty={{ icon: Tray, title: 'No Queues Yet', text: 'A queue appears here once a job is enqueued.' }}
+        />
+      )}
+    </div>
   )
 }

@@ -1,21 +1,43 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { CaretDown, PaperPlaneTilt } from '@phosphor-icons/react'
 import { useEnqueueJob } from '../hooks/useApi'
+import { useWorkspace } from '../context/WorkspaceContext'
+import PageHeader from './ui/PageHeader'
+import Button from './ui/Button'
+import Chip from './ui/Chip'
+import Toggle from './ui/Toggle'
+import Banner from './ui/Banner'
+
+type Strategy = 'exponential' | 'linear' | 'fixed'
+
+const delayPresets = [
+  { label: 'Now', val: '' },
+  { label: '30s', val: '30' },
+  { label: '1m', val: '60' },
+  { label: '5m', val: '300' },
+  { label: '1h', val: '3600' },
+  { label: '24h', val: '86400' },
+]
 
 export default function EnqueueJob() {
   const enqueue = useEnqueueJob()
+  const { context, workspace } = useWorkspace()
+  const namespace = context?.namespace || workspace?.namespace || ''
+
   const [form, setForm] = useState({
     job_name: '',
     args: '',
     delay: '',
     enableRetry: false,
     max_retries: '3',
-    strategy: 'exponential' as 'exponential' | 'linear' | 'fixed',
+    strategy: 'exponential' as Strategy,
     base_delay: '60',
   })
-  const [result, setResult] = useState<{ id: string; name: string } | null>(null)
+  const [result, setResult] = useState<{ id: string; name: string; delayed: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setResult(null)
     setError(null)
@@ -25,7 +47,7 @@ export default function EnqueueJob() {
       try {
         args = JSON.parse(form.args)
       } catch {
-        setError('Invalid JSON in args field')
+        setError('The arguments are not valid JSON. Check for a missing quote or comma.')
         return
       }
     }
@@ -43,98 +65,105 @@ export default function EnqueueJob() {
       { job_name: form.job_name, args, delay, retry },
       {
         onSuccess: (job) => {
-          setResult({ id: job.id, name: form.job_name })
+          setResult({ id: job.id, name: form.job_name, delayed: delay > 0 })
           setForm({ ...form, job_name: '', args: '', delay: '' })
         },
-        onError: (err) => setError(err instanceof Error ? err.message : 'Failed to enqueue'),
+        onError: (err) => setError(err instanceof Error ? err.message : 'The job could not be enqueued.'),
       },
     )
   }
 
+  const baseDelay = form.base_delay || '60'
+  const strategyHint: Record<Strategy, string> = {
+    exponential: 'The wait grows with every attempt. Right for most jobs.',
+    linear: `The wait grows by ${baseDelay}s with every attempt.`,
+    fixed: `Every attempt waits ${baseDelay}s.`,
+  }
+
   return (
-    <div className="max-w-2xl">
-      <form onSubmit={handleSubmit} className="card p-6 space-y-5">
-        {/* Job Name */}
-        <div>
-          <label className="label">Job Name <span className="text-red-400">*</span></label>
-          <input
-            type="text"
-            required
-            value={form.job_name}
-            onChange={(e) => setForm({ ...form, job_name: e.target.value })}
-            className="input"
-            placeholder="send_email"
-          />
-        </div>
+    <div className="page">
+      <PageHeader
+        title="Enqueue a Job"
+        description={
+          namespace ? (
+            <>
+              Adds one job to <span className="font-semibold text-kPrimary dark:text-white">{namespace}</span>.
+            </>
+          ) : (
+            'Adds one job to the selected namespace.'
+          )
+        }
+      />
 
-        {/* Args */}
-        <div>
-          <label className="label">Arguments (JSON)</label>
-          <textarea
-            value={form.args}
-            onChange={(e) => setForm({ ...form, args: e.target.value })}
-            className="input font-mono"
-            rows={4}
-            placeholder={'{\n  "to": "user@example.com",\n  "subject": "Hello"\n}'}
-          />
-        </div>
-
-        {/* Delay */}
-        <div>
-          <label className="label">Delay</label>
-          <div className="flex items-center gap-3">
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="panel space-y-5 p-5 sm:p-6">
+          <div>
+            <label className="field-label" htmlFor="job-name">Job name</label>
             <input
+              id="job-name"
+              type="text"
+              required
+              value={form.job_name}
+              onChange={(e) => setForm({ ...form, job_name: e.target.value })}
+              className="input"
+              placeholder="send_email"
+            />
+            <p className="field-hint">Must match a job a worker pool in this namespace handles.</p>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="job-args">Arguments</label>
+            <textarea
+              id="job-args"
+              value={form.args}
+              onChange={(e) => setForm({ ...form, args: e.target.value })}
+              className="input font-mono"
+              rows={5}
+              placeholder={'{\n  "to": "user@example.com",\n  "subject": "Hello"\n}'}
+            />
+            <p className="field-hint">Optional. A JSON object.</p>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="job-delay">Delay in seconds</label>
+            <input
+              id="job-delay"
               type="number"
               min="0"
               value={form.delay}
               onChange={(e) => setForm({ ...form, delay: e.target.value })}
-              className="input w-40"
+              className="input sm:max-w-[200px]"
               placeholder="0"
             />
-            <span className="text-sm text-gray-400 dark:text-gray-500">seconds (0 = immediate)</span>
-          </div>
-          <div className="flex gap-1.5 mt-2">
-            {[
-              { label: '30s', val: '30' },
-              { label: '1m', val: '60' },
-              { label: '5m', val: '300' },
-              { label: '1h', val: '3600' },
-              { label: '24h', val: '86400' },
-            ].map((preset) => (
-              <button
-                key={preset.val}
-                type="button"
-                onClick={() => setForm({ ...form, delay: preset.val })}
-                className={`text-[11px] px-2.5 py-1 rounded-md border transition-colors ${
-                  form.delay === preset.val
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-400'
-                    : 'border-gray-200 text-gray-500 hover:border-gray-300 dark:border-gray-700 dark:text-gray-400 dark:hover:border-gray-600'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {delayPresets.map((preset) => (
+                <Chip
+                  key={preset.label}
+                  active={(form.delay || '') === preset.val}
+                  onClick={() => setForm({ ...form, delay: preset.val })}
+                >
+                  {preset.label}
+                </Chip>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Retry Config */}
-        <div className="border-t border-gray-100 dark:border-gray-800 pt-5">
-          <label className="flex items-center gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.enableRetry}
-              onChange={(e) => setForm({ ...form, enableRetry: e.target.checked })}
-              className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Custom retry configuration</span>
-          </label>
+        <div className="panel p-5 sm:p-6">
+          <Toggle
+            checked={form.enableRetry}
+            onChange={(enableRetry) => setForm({ ...form, enableRetry })}
+            label="Custom retry policy"
+            hint="Off uses the policy the worker registered for this job."
+          />
 
           {form.enableRetry && (
-            <div className="mt-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="mt-5 space-y-3 border-t border-gray-100 pt-5 dark:border-neutral-800">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="label text-xs">Max Retries</label>
+                  <label className="field-label" htmlFor="retry-max">Max retries</label>
                   <input
+                    id="retry-max"
                     type="number"
                     min="1"
                     value={form.max_retries}
@@ -143,20 +172,28 @@ export default function EnqueueJob() {
                   />
                 </div>
                 <div>
-                  <label className="label text-xs">Backoff Strategy</label>
-                  <select
-                    value={form.strategy}
-                    onChange={(e) => setForm({ ...form, strategy: e.target.value as typeof form.strategy })}
-                    className="input"
-                  >
-                    <option value="exponential">Exponential</option>
-                    <option value="linear">Linear</option>
-                    <option value="fixed">Fixed</option>
-                  </select>
+                  <label className="field-label" htmlFor="retry-strategy">Backoff</label>
+                  <div className="relative">
+                    <select
+                      id="retry-strategy"
+                      value={form.strategy}
+                      onChange={(e) => setForm({ ...form, strategy: e.target.value as Strategy })}
+                      className="input appearance-none pr-10"
+                    >
+                      <option value="exponential">Exponential</option>
+                      <option value="linear">Linear</option>
+                      <option value="fixed">Fixed</option>
+                    </select>
+                    <CaretDown
+                      className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </div>
                 <div>
-                  <label className="label text-xs">Base Delay (sec)</label>
+                  <label className="field-label" htmlFor="retry-base">Base delay in seconds</label>
                   <input
+                    id="retry-base"
                     type="number"
                     min="1"
                     value={form.base_delay}
@@ -165,51 +202,27 @@ export default function EnqueueJob() {
                   />
                 </div>
               </div>
-              <p className="text-[11px] text-gray-400 dark:text-gray-500">
-                {form.strategy === 'exponential' && 'Delay increases exponentially with each retry (recommended for most cases)'}
-                {form.strategy === 'linear' && `Delay increases by ${form.base_delay || 60}s with each retry`}
-                {form.strategy === 'fixed' && `Fixed ${form.base_delay || 60}s delay between each retry`}
-              </p>
+              <p className="field-hint !mt-0">{strategyHint[form.strategy]}</p>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-3 pt-1">
-          <button type="submit" disabled={enqueue.isPending} className="btn-primary">
-            {enqueue.isPending ? 'Enqueuing...' : 'Enqueue Job'}
-          </button>
-        </div>
-      </form>
+        {error && <Banner tone="error" title="Could Not Enqueue the Job">{error}</Banner>}
+        {result && (
+          <Banner tone="success" title="Job Enqueued">
+            <span className="font-medium text-kPrimary dark:text-white">{result.name}</span> was added with ID{' '}
+            <span className="font-mono">{result.id}</span>. See it under{' '}
+            <Link to={result.delayed ? '/scheduled' : '/queues'} className="font-medium text-kPrimary underline dark:text-white">
+              {result.delayed ? 'Scheduled' : 'Queues'}
+            </Link>
+            .
+          </Banner>
+        )}
 
-      {/* Result Messages */}
-      {result && (
-        <div className="mt-4 card p-4 border-green-200 dark:border-green-900 bg-green-50 dark:bg-green-950">
-          <div className="flex items-start gap-3">
-            <div className="w-6 h-6 rounded-full bg-green-100 dark:bg-green-900 flex items-center justify-center flex-shrink-0 mt-0.5">
-              <span className="text-green-600 dark:text-green-400 text-sm">✓</span>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-green-800 dark:text-green-300">Job enqueued successfully</p>
-              <p className="text-xs text-green-600 dark:text-green-400 mt-0.5">
-                <span className="font-medium">{result.name}</span> — ID: <code className="font-mono">{result.id}</code>
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-      {error && (
-        <div className="mt-4 card p-4 border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950">
-          <div className="flex items-start gap-3">
-            <div className="w-6 h-6 rounded-full bg-red-100 dark:bg-red-900 flex items-center justify-center flex-shrink-0 mt-0.5">
-              <span className="text-red-600 dark:text-red-400 text-sm">✕</span>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-red-800 dark:text-red-300">Failed to enqueue</p>
-              <p className="text-xs text-red-600 dark:text-red-400 mt-0.5">{error}</p>
-            </div>
-          </div>
-        </div>
-      )}
+        <Button type="submit" icon={PaperPlaneTilt} loading={enqueue.isPending}>
+          Enqueue job
+        </Button>
+      </form>
     </div>
   )
 }
