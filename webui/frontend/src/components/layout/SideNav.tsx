@@ -56,6 +56,17 @@ export default function SideNav({ onNavigate }: { onNavigate?: () => void }) {
           </div>
         ))}
       </nav>
+
+      <div className="shrink-0 border-t border-gray-200 px-5 py-3 dark:border-neutral-800">
+        <a
+          href="/THIRD_PARTY_NOTICES.txt"
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs text-gray-500 hover:text-ink hover:underline dark:text-neutral-400 dark:hover:text-white"
+        >
+          Open-source notices
+        </a>
+      </div>
     </div>
   )
 }

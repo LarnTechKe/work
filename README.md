@@ -467,3 +467,13 @@ Required secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+`workwebui` bundles third-party Go modules, npm packages and fonts. Their
+licences are reproduced in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES), which is
+also embedded in the binary (served at `/THIRD_PARTY_NOTICES.txt`) and copied
+into the Docker image under `/usr/share/licenses/workwebui/`. Regenerate it
+after changing `go.mod` or `webui/frontend/package.json`:
+
+```bash
+node scripts/third-party-notices.mjs
+```

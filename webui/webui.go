@@ -215,6 +215,8 @@ func (s *Server) serveAssets(w http.ResponseWriter, r *http.Request) {
 				contentType = "image/svg+xml"
 			case len(path) > 4 && path[len(path)-4:] == ".png":
 				contentType = "image/png"
+			case len(path) > 4 && path[len(path)-4:] == ".txt":
+				contentType = "text/plain; charset=utf-8"
 			case len(path) > 6 && path[len(path)-6:] == ".woff2":
 				contentType = "font/woff2"
 			}

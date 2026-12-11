@@ -16,5 +16,6 @@ RUN CGO_ENABLED=0 go build -o /workwebui ./cmd/workwebui
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /workwebui /usr/local/bin/workwebui
+COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/workwebui/
 EXPOSE 5040
 ENTRYPOINT ["workwebui"]
