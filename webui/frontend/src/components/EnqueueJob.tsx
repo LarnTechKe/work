@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CaretDown, PaperPlaneTilt } from '@phosphor-icons/react'
-import { useEnqueueJob } from '../hooks/useApi'
+import { useEnqueueJob, useJobNames } from '../hooks/useApi'
+import { buildArgs } from '../lib/payload'
+import JobPicker from './forms/JobPicker'
+import PayloadField from './forms/PayloadField'
 import { useWorkspace } from '../context/WorkspaceContext'
 import PageHeader from './ui/PageHeader'
 import Button from './ui/Button'
@@ -25,8 +28,10 @@ export default function EnqueueJob() {
   const { context, workspace } = useWorkspace()
   const namespace = context?.namespace || workspace?.namespace || ''
 
+  const jobNames = useJobNames()
   const [form, setForm] = useState({
     job_name: '',
+    unknownJob: false,
     args: '',
     delay: '',
     enableRetry: false,
@@ -42,15 +47,14 @@ export default function EnqueueJob() {
     setResult(null)
     setError(null)
 
-    let args: Record<string, unknown> = {}
-    if (form.args.trim()) {
-      try {
-        args = JSON.parse(form.args)
-      } catch {
-        setError('The arguments are not valid JSON. Check for a missing quote or comma.')
-        return
-      }
+    const job = jobNames.data?.jobs.find((j) => j.name === form.job_name)
+    const wrapped = job ? job.body_wrapped : !!jobNames.data?.body_wrapped
+    const built = buildArgs(form.args, wrapped)
+    if (!built.ok) {
+      setError(built.error)
+      return
     }
+    const args = built.args
 
     const delay = form.delay ? parseInt(form.delay, 10) : 0
     const retry = form.enableRetry
@@ -62,11 +66,11 @@ export default function EnqueueJob() {
       : undefined
 
     enqueue.mutate(
-      { job_name: form.job_name, args, delay, retry },
+      { job_name: form.job_name.trim(), args, delay, retry, allow_unknown: form.unknownJob },
       {
         onSuccess: (job) => {
           setResult({ id: job.id, name: form.job_name, delayed: delay > 0 })
-          setForm({ ...form, job_name: '', args: '', delay: '' })
+          setForm({ ...form, args: '', delay: '' })
         },
         onError: (err) => setError(err instanceof Error ? err.message : 'The job could not be enqueued.'),
       },
@@ -97,32 +101,19 @@ export default function EnqueueJob() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="panel space-y-5 p-5 sm:p-6">
-          <div>
-            <label className="field-label" htmlFor="job-name">Job name</label>
-            <input
-              id="job-name"
-              type="text"
-              required
-              value={form.job_name}
-              onChange={(e) => setForm({ ...form, job_name: e.target.value })}
-              className="input"
-              placeholder="send_email"
-            />
-            <p className="field-hint">Must match a job a worker pool in this namespace handles.</p>
-          </div>
+          <JobPicker
+            value={form.job_name}
+            onChange={(job_name, unknownJob) => setForm({ ...form, job_name, unknownJob })}
+          />
 
-          <div>
-            <label className="field-label" htmlFor="job-args">Arguments</label>
-            <textarea
-              id="job-args"
-              value={form.args}
-              onChange={(e) => setForm({ ...form, args: e.target.value })}
-              className="input font-mono"
-              rows={5}
-              placeholder={'{\n  "to": "user@example.com",\n  "subject": "Hello"\n}'}
-            />
-            <p className="field-hint">Optional. A JSON object.</p>
-          </div>
+          <PayloadField
+            key={result?.id || 'payload'}
+            value={form.args}
+            onChange={(args) => setForm({ ...form, args })}
+            wrapped={
+              jobNames.data?.jobs.find((j) => j.name === form.job_name)?.body_wrapped ?? !!jobNames.data?.body_wrapped
+            }
+          />
 
           <div>
             <label className="field-label" htmlFor="job-delay">Delay in seconds</label>

@@ -147,8 +147,6 @@ func (pe *periodicEnqueuer) enqueueRedisSchedules(conn redis.Conn, nowTime time.
 		return err
 	}
 
-	p := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-
 	for _, v := range vals {
 		var s PeriodicSchedule
 		if err := json.Unmarshal([]byte(v), &s); err != nil {
@@ -160,7 +158,7 @@ func (pe *periodicEnqueuer) enqueueRedisSchedules(conn redis.Conn, nowTime time.
 			continue
 		}
 
-		schedule, err := p.Parse(s.Spec)
+		schedule, err := ParsePeriodicSpec(s.Spec)
 		if err != nil {
 			logError("periodic_enqueuer.parse_cron_spec", err)
 			continue

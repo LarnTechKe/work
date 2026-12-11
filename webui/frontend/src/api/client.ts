@@ -16,6 +16,9 @@ import type {
   WorkspaceInfo,
   DatabaseInfo,
   WorkContext,
+  ScheduleRequest,
+  JobNames,
+  CronPreview,
 } from './types'
 
 /**
@@ -106,7 +109,7 @@ export const api = {
   getPeriodicSchedules: () =>
     request<PeriodicSchedule[]>('/api/periodic_schedules'),
 
-  addPeriodicSchedule: (schedule: Partial<PeriodicSchedule>) =>
+  addPeriodicSchedule: (schedule: ScheduleRequest) =>
     request('/api/periodic_schedules', {
       method: 'POST',
       body: JSON.stringify(schedule),
@@ -126,6 +129,16 @@ export const api = {
     request(`/api/periodic_schedules/${encodeURIComponent(name)}/disable`, {
       method: 'POST',
     }),
+
+  runPeriodicSchedule: (name: string) =>
+    request<Job>(`/api/periodic_schedules/${encodeURIComponent(name)}/run`, {
+      method: 'POST',
+    }),
+
+  getJobNames: () => request<JobNames>('/api/job_names'),
+
+  getCronPreview: (spec: string) =>
+    request<CronPreview>(`/api/cron_preview?n=3&spec=${encodeURIComponent(spec)}`),
 
   getHistoryJobs: (page: number, jobName?: string) => {
     const params = new URLSearchParams({ page: String(page) })

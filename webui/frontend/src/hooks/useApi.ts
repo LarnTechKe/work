@@ -77,6 +77,7 @@ export function usePeriodicSchedules() {
     queryKey: [...scope, 'periodicSchedules'],
     queryFn: api.getPeriodicSchedules,
     enabled,
+    refetchInterval: 30000,
   })
 }
 
@@ -136,7 +137,7 @@ export function useAddPeriodicSchedule() {
   const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.addPeriodicSchedule,
-    onSuccess: () => invalidate('periodicSchedules', 'dashboard'),
+    onSuccess: () => invalidate('periodicSchedules', 'scheduledJobs', 'dashboard'),
   })
 }
 
@@ -144,7 +145,33 @@ export function useDeletePeriodicSchedule() {
   const invalidate = useScopedInvalidate()
   return useMutation({
     mutationFn: api.deletePeriodicSchedule,
-    onSuccess: () => invalidate('periodicSchedules', 'dashboard'),
+    onSuccess: () => invalidate('periodicSchedules', 'scheduledJobs', 'dashboard'),
+  })
+}
+
+export function useRunPeriodicSchedule() {
+  const invalidate = useScopedInvalidate()
+  return useMutation({
+    mutationFn: api.runPeriodicSchedule,
+    onSuccess: () => invalidate('queues', 'dashboard', 'historyJobs'),
+  })
+}
+
+/** The jobs live workers in this namespace handle. */
+export function useJobNames() {
+  const { scope, enabled } = useScope()
+  return useQuery({ queryKey: [...scope, 'jobNames'], queryFn: api.getJobNames, enabled, refetchInterval: 30000 })
+}
+
+/** The next runs of a cron expression, or the reason it is not valid. */
+export function useCronPreview(spec: string) {
+  const { scope, enabled } = useScope()
+  return useQuery({
+    queryKey: [...scope, 'cronPreview', spec],
+    queryFn: () => api.getCronPreview(spec),
+    enabled: enabled && spec.trim() !== '',
+    retry: false,
+    staleTime: 20000,
   })
 }
 
@@ -153,7 +180,7 @@ export function useTogglePeriodicSchedule() {
   return useMutation({
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
       enabled ? api.enablePeriodicSchedule(name) : api.disablePeriodicSchedule(name),
-    onSuccess: () => invalidate('periodicSchedules'),
+    onSuccess: () => invalidate('periodicSchedules', 'scheduledJobs', 'dashboard'),
   })
 }
 
