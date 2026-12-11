@@ -98,7 +98,12 @@ func (v *view) jobNames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	namespaceWrapped, _ := v.bodyWrapped("")
+	// With no history to judge by, assume a body: enviar workers skip a job
+	// that has none, while other workers ignore an argument they do not read.
+	namespaceWrapped, known := v.bodyWrapped("")
+	if !known {
+		namespaceWrapped = true
+	}
 	zone, offset := serverZone()
 	resp := jobNamesResponse{Jobs: []jobNameInfo{}, Unhandled: []string{}, BodyWrapped: namespaceWrapped, Timezone: zone, UTCOffset: offset}
 	for name, pools := range handled {
