@@ -134,14 +134,18 @@ type WorkerObservation struct {
 
 // WorkerObservations returns all of the WorkerObservation's it finds for all worker pools' workers.
 func (c *Client) WorkerObservations() ([]*WorkerObservation, error) {
-	conn := c.pool.Get()
-	defer conn.Close()
-
+	// Read the heartbeats before taking a connection: WorkerPoolHeartbeats
+	// takes one of its own, and a caller that holds one connection while
+	// waiting for a second deadlocks a pool whose connections are all held
+	// by callers doing the same.
 	hbs, err := c.WorkerPoolHeartbeats()
 	if err != nil {
 		logError("worker_observations.worker_pool_heartbeats", err)
 		return nil, err
 	}
+
+	conn := c.pool.Get()
+	defer conn.Close()
 
 	var workerIDs []string
 	for _, hb := range hbs {

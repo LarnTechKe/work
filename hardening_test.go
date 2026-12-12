@@ -999,3 +999,189 @@ func TestPeriodicEnqueuerContinuesPastJobItCannotEnqueue(t *testing.T) {
 	assert.Equal(t, map[string]int{"after": 4, "stored_job": 4}, names)
 	assert.EqualValues(t, 1468359453, getInt64(pool, redisKeyLastPeriodicEnqueue(ns)))
 }
+
+// --- connection pool use ---
+
+// newSmallTestPool is a pool like the dashboard's: few connections, and
+// callers wait for one rather than fail.
+func newSmallTestPool(maxActive int) *redis.Pool {
+	return &redis.Pool{
+		MaxActive: maxActive,
+		MaxIdle:   maxActive,
+		Wait:      true,
+		Dial: func() (redis.Conn, error) {
+			return redis.Dial("tcp", ":6379")
+		},
+	}
+}
+
+// More concurrent callers than the pool has connections must all finish. A
+// caller that holds one connection while waiting for a second never does once
+// every connection is held that way.
+func TestClientWorkerObservationsDoesNotDeadlockSmallPool(t *testing.T) {
+	ns := "work"
+	setup := newTestPool(":6379")
+	cleanKeyspace(ns, setup)
+	redisDo(t, setup, "SADD", redisKeyWorkerPools(ns), "pool1")
+	redisDo(t, setup, "HMSET", redisKeyHeartbeat(ns, "pool1"),
+		"heartbeat_at", nowEpochSeconds(), "started_at", nowEpochSeconds(),
+		"job_names", "foo", "concurrency", 2, "worker_ids", "w1,w2", "host", "h", "pid", 1)
+
+	for _, maxActive := range []int{1, 3} {
+		pool := newSmallTestPool(maxActive)
+		client := NewClient(ns, pool)
+
+		const callers = 40
+		within(t, 20*time.Second, fmt.Sprintf("%d concurrent WorkerObservations calls on a pool of %d", callers, maxActive), func() {
+			start := make(chan struct{})
+			errs := make(chan error, callers)
+			for i := 0; i < callers; i++ {
+				go func() {
+					<-start
+					_, err := client.WorkerObservations()
+					errs <- err
+				}()
+			}
+			close(start)
+			for i := 0; i < callers; i++ {
+				assert.NoError(t, <-errs)
+			}
+		})
+		pool.Close()
+	}
+}
+
+// Every Client and Enqueuer call completes on a pool with a single
+// connection, which no function that takes two at once can do.
+func TestClientWorksWithSingleConnectionPool(t *testing.T) {
+	ns := "work"
+	setup := newTestPool(":6379")
+	cleanKeyspace(ns, setup)
+	enqueuer := NewEnqueuer(ns, setup)
+	_, err := enqueuer.Enqueue("foo", nil)
+	require.NoError(t, err)
+	_, err = enqueuer.EnqueueUniqueIn("foo", 1000, Q{"a": 1})
+	require.NoError(t, err)
+	redisDo(t, setup, "ZADD", redisKeyDead(ns), 1000, `{"name":"foo","id":"d1","t":1,"args":{}}`)
+	redisDo(t, setup, "ZADD", redisKeyDead(ns), 1001, `{"name":"foo","id":"d2","t":1,"args":{}}`)
+	redisDo(t, setup, "ZADD", redisKeyRetry(ns), 1000, `{"name":"foo","id":"r1","t":1,"args":{}}`)
+
+	pool := newSmallTestPool(1)
+	defer pool.Close()
+	client := NewClient(ns, pool)
+	single := NewEnqueuer(ns, pool)
+
+	within(t, 20*time.Second, "the Client on a pool of one connection", func() {
+		_, err := client.WorkerPoolHeartbeats()
+		assert.NoError(t, err)
+		_, err = client.WorkerObservations()
+		assert.NoError(t, err)
+		_, err = client.Queues()
+		assert.NoError(t, err)
+		scheduled, _, err := client.ScheduledJobs(1)
+		assert.NoError(t, err)
+		_, _, err = client.RetryJobs(1)
+		assert.NoError(t, err)
+		_, _, err = client.DeadJobs(1)
+		assert.NoError(t, err)
+		_, _, err = client.HistoryJobs(1, "")
+		assert.NoError(t, err)
+		_, err = client.HistoryCount()
+		assert.NoError(t, err)
+		assert.NoError(t, client.RetryDeadJob(1000, "d1"))
+		assert.NoError(t, client.RetryAllDeadJobs())
+		assert.NoError(t, client.DeleteRetryJob(1000, "r1"))
+		if assert.Len(t, scheduled, 1) {
+			assert.NoError(t, client.DeleteScheduledJob(scheduled[0].RunAt, scheduled[0].ID))
+		}
+		assert.NoError(t, client.DeleteAllDeadJobs())
+		_, err = client.RedisInfo()
+		assert.NoError(t, err)
+
+		s := &PeriodicSchedule{Name: "s", JobName: "foo", Spec: "* * * * *", Enabled: true}
+		assert.NoError(t, client.AddPeriodicSchedule(s))
+		_, err = client.SeedPeriodicSchedule(s)
+		assert.NoError(t, err)
+		assert.NoError(t, client.DisablePeriodicSchedule("s"))
+		_, err = client.RemovePendingPeriodicJobs("foo", "* * * * *")
+		assert.NoError(t, err)
+		_, err = client.PeriodicSchedules()
+		assert.NoError(t, err)
+		assert.NoError(t, client.DeletePeriodicSchedule("s"))
+
+		_, err = single.Enqueue("foo", nil)
+		assert.NoError(t, err)
+		_, err = single.EnqueueIn("foo", 10, nil)
+		assert.NoError(t, err)
+		_, err = single.EnqueueUnique("foo", Q{"b": 1})
+		assert.NoError(t, err)
+		_, err = single.EnqueueWithOptions("foo", Q{"c": 1}, EnqueueOptions{Unique: true, Delay: time.Minute})
+		assert.NoError(t, err)
+	})
+}
+
+// The reaper cleans up a dead pool on one connection.
+func TestDeadPoolReaperWorksWithSingleConnectionPool(t *testing.T) {
+	ns := "work"
+	setup := newTestPool(":6379")
+	cleanKeyspace(ns, setup)
+
+	redisDo(t, setup, "SADD", redisKeyWorkerPools(ns), "dead1")
+	redisDo(t, setup, "HMSET", redisKeyHeartbeat(ns, "dead1"),
+		"heartbeat_at", time.Now().Add(-time.Hour).Unix(), "job_names", "foo")
+	redisDo(t, setup, "LPUSH", redisKeyJobsInProgress(ns, "dead1", "foo"), `{"name":"foo","id":"stuck","t":1,"args":{}}`)
+	redisDo(t, setup, "SET", redisKeyJobsLock(ns, "foo"), 1)
+	redisDo(t, setup, "HSET", redisKeyJobsLockInfo(ns, "foo"), "dead1", 1)
+
+	pool := newSmallTestPool(1)
+	defer pool.Close()
+	reaper := newDeadPoolReaper(ns, pool, []string{"foo"})
+
+	within(t, 20*time.Second, "deadPoolReaper.reap on a pool of one connection", func() {
+		assert.NoError(t, reaper.reap())
+	})
+
+	assert.EqualValues(t, 1, listSize(setup, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, 0, listSize(setup, redisKeyJobsInProgress(ns, "dead1", "foo")))
+	assert.EqualValues(t, 0, getInt64(setup, redisKeyJobsLock(ns, "foo")))
+	members, err := redis.Strings(redisDo(t, setup, "SMEMBERS", redisKeyWorkerPools(ns)), nil)
+	require.NoError(t, err)
+	assert.Empty(t, members)
+}
+
+// A worker fetches, runs and finishes jobs, unique and undecodable ones
+// included, on one connection.
+func TestWorkerWorksWithSingleConnectionPool(t *testing.T) {
+	ns := "work"
+	setup := newTestPool(":6379")
+	cleanKeyspace(ns, setup)
+
+	enqueuer := NewEnqueuer(ns, setup)
+	_, err := enqueuer.Enqueue("foo", nil)
+	require.NoError(t, err)
+	_, err = enqueuer.EnqueueUniqueByKey("foo", Q{"v": 1}, Q{"k": 1})
+	require.NoError(t, err)
+	redisDo(t, setup, "LPUSH", redisKeyJobs(ns, "foo"), "not json")
+
+	ran := 0
+	jobTypes := map[string]*jobType{
+		"foo": {Name: "foo", JobOptions: JobOptions{Priority: 1, MaxFails: 1}, IsGeneric: true, GenericHandler: func(*Job) error { ran++; return nil }},
+	}
+	pool := newSmallTestPool(1)
+	defer pool.Close()
+	w := newWorker(ns, "1", pool, tstCtxType, nil, jobTypes, nil)
+
+	within(t, 20*time.Second, "a worker on a pool of one connection", func() {
+		for i := 0; i < 4; i++ {
+			job, err := w.fetchJob()
+			if err != nil || job == nil {
+				continue
+			}
+			w.processJob(job)
+		}
+	})
+	assert.Equal(t, 2, ran)
+	assert.EqualValues(t, 0, listSize(setup, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, 0, listSize(setup, redisKeyJobsInProgress(ns, "1", "foo")))
+	assert.EqualValues(t, 1, zsetSize(setup, redisKeyDead(ns)))
+}
