@@ -172,12 +172,34 @@ func (j *Job) serializeChecked() ([]byte, error) {
 	return rawJSON, nil
 }
 
-// undecodablePrefixBytes is how much of an undecodable entry its dead-set
-// record keeps, hex encoded.
+// An undecodable entry of at most undecodableRawCap bytes is kept whole, hex
+// encoded, in its dead-set record; of a larger one only the first
+// undecodablePrefixBytes bytes are kept.
 const (
+	undecodableRawCap         = 64 << 10
+	undecodableRawCapLua      = "65536"
 	undecodablePrefixBytes    = 256
 	undecodablePrefixBytesLua = "256"
 )
+
+// UndecodableJobRaw returns the original bytes of the entry that a dead job
+// named UndecodableJobName stands for, so that it can be repaired and
+// enqueued again. ok is false when job is not such a record, or when the
+// entry was larger than 64 KiB and only its size, SHA-1 and prefix were kept.
+func UndecodableJobRaw(job *Job) (raw []byte, ok bool) {
+	if job == nil || job.Name != UndecodableJobName {
+		return nil, false
+	}
+	encoded, isString := job.Args["raw_hex"].(string)
+	if !isString {
+		return nil, false
+	}
+	raw, err := hex.DecodeString(encoded)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
 
 // undecodableID is the ID an entry is known by when no job can be decoded
 // from it: the SHA-1 of its bytes, as Redis' redis.sha1hex computes it.
@@ -191,18 +213,18 @@ func undecodableID(raw []byte) string {
 // when known. Keep in sync with redisLuaUndecodableRecord.
 func undecodableJob(raw []byte, reason string, queue string, now int64) *Job {
 	id := undecodableID(raw)
-	prefix := raw
-	if len(prefix) > undecodablePrefixBytes {
-		prefix = prefix[:undecodablePrefixBytes]
-	}
 	if len(reason) > 200 {
 		reason = reason[:200]
 	}
 	args := map[string]interface{}{
-		"undecodable":    true,
-		"raw_size":       len(raw),
-		"raw_sha1":       id,
-		"raw_prefix_hex": hex.EncodeToString(prefix),
+		"undecodable": true,
+		"raw_size":    len(raw),
+		"raw_sha1":    id,
+	}
+	if len(raw) <= undecodableRawCap {
+		args["raw_hex"] = hex.EncodeToString(raw)
+	} else {
+		args["raw_prefix_hex"] = hex.EncodeToString(raw[:undecodablePrefixBytes])
 	}
 	if queue != "" {
 		args["queue"] = queue

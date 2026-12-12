@@ -13,9 +13,12 @@ type requeuer struct {
 	redisRequeueScript *redis.Script
 	redisRequeueArgs   []interface{}
 
-	// scanOffset is how many due entries the next call skips. It is only
-	// non-zero while more than requeueScanLimit due entries that this pool
-	// does not handle sit in front of the rest of the set.
+	// scanOffset is how many due entries the next call skips: the entries
+	// the previous call inspected and left for other pools. It is only
+	// non-zero while a scan of the due entries is under way; each scan ends
+	// at the end of the set, and the next one starts from the front. Other
+	// pools remove entries in the meantime, so a resumed scan can step over
+	// a few entries; the next scan picks them up.
 	scanOffset int
 
 	stopChan         chan struct{}
@@ -26,7 +29,7 @@ type requeuer struct {
 }
 
 func newRequeuer(namespace string, pool *redis.Pool, requeueKey string, jobNames []string) *requeuer {
-	args := make([]interface{}, 0, len(jobNames)+2+2)
+	args := make([]interface{}, 0, len(jobNames)+2+5)
 	args = append(args, requeueKey)              // KEY[1]
 	args = append(args, redisKeyDead(namespace)) // KEY[2]
 	for _, jobName := range jobNames {
@@ -36,6 +39,7 @@ func newRequeuer(namespace string, pool *redis.Pool, requeueKey string, jobNames
 	args = append(args, 0)                             // ARGV[2] -- NOTE: We're going to change this one on every call
 	args = append(args, 0)                             // ARGV[3] -- scan offset, also changed on every call
 	args = append(args, requeueScanLimit)              // ARGV[4]
+	args = append(args, requeueScanBytes)              // ARGV[5]
 
 	return &requeuer{
 		namespace: namespace,
@@ -80,48 +84,70 @@ func (r *requeuer) loop() {
 			r.doneStoppingChan <- struct{}{}
 			return
 		case <-r.drainChan:
-			for r.process() {
+			// Draining goes through the whole set, however much of it
+			// belongs to other pools.
+			for r.process() != requeueDone {
 			}
 			r.doneDrainingChan <- struct{}{}
 		case <-ticker.C:
-			for r.process() {
+			// Carry on while jobs are being moved. When a call found nothing
+			// but other pools' jobs, wait for the next tick before looking
+			// further, so a large backlog of them is not scanned in a tight
+			// loop.
+			for r.process() == requeueMoved {
 			}
 		}
 	}
 }
 
-func (r *requeuer) process() bool {
+// requeueStatus is the outcome of one call of the requeue script.
+type requeueStatus int
+
+const (
+	// requeueDone: nothing (more) is due for this pool.
+	requeueDone requeueStatus = iota
+	// requeueMoved: entries were moved and the call stopped at a limit.
+	requeueMoved
+	// requeueMore: the call stopped at a limit without moving anything.
+	requeueMore
+)
+
+func (r *requeuer) process() requeueStatus {
 	conn := r.pool.Get()
 	defer conn.Close()
 
 	n := len(r.redisRequeueArgs)
-	r.redisRequeueArgs[n-3] = nowEpochSeconds()
-	r.redisRequeueArgs[n-2] = r.scanOffset
+	r.redisRequeueArgs[n-4] = nowEpochSeconds()
+	r.redisRequeueArgs[n-3] = r.scanOffset
 
-	res, err := redis.String(r.redisRequeueScript.Do(conn, r.redisRequeueArgs...))
+	// The next call starts from the front unless the script says otherwise.
+	r.scanOffset = 0
+
+	res, err := redis.Values(r.redisRequeueScript.Do(conn, r.redisRequeueArgs...))
 	if err == redis.ErrNil {
-		r.scanOffset = 0
-		return false
+		return requeueDone
 	} else if err != nil {
-		r.scanOffset = 0
 		logError("requeuer.process", err)
-		return false
+		return requeueDone
 	}
 
-	switch res {
+	var status string
+	var next int
+	if _, err := redis.Scan(res, &status, &next); err != nil {
+		logError("requeuer.process", err)
+		return requeueDone
+	}
+
+	switch status {
 	case "ok":
-		// One entry moved; there may be more behind it.
-		return true
+		r.scanOffset = next
+		return requeueMoved
 	case "more":
-		// Everything inspected belongs to other worker pools and more is due.
-		// Look further into the set on the next tick rather than now, so a
-		// large backlog of foreign jobs is not rescanned in a tight loop.
-		r.scanOffset += requeueScanLimit
-		return false
+		r.scanOffset = next
+		return requeueMore
 	default:
-		// "skip": the remaining due jobs belong to other worker pools; leave
-		// them in the set and start from the front again next time.
-		r.scanOffset = 0
-		return false
+		// "skip": the end of the due entries; what is left belongs to other
+		// worker pools and stays in the set.
+		return requeueDone
 	}
 }

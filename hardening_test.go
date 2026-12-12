@@ -2,6 +2,7 @@ package work
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -171,7 +172,10 @@ func TestRequeueMovesUndecodableEntriesToDead(t *testing.T) {
 		assert.Contains(t, d.LastErr, "undecodable job")
 		assert.Equal(t, true, d.Args["undecodable"])
 		assert.Equal(t, d.ID, d.Args["raw_sha1"])
-		assert.LessOrEqual(t, len(d.Args["raw_prefix_hex"].(string)), 2*undecodablePrefixBytes)
+		// The original entry can be recovered from the record.
+		raw, ok := UndecodableJobRaw(d.Job)
+		assert.True(t, ok)
+		assert.Equal(t, d.ID, undecodableID(raw))
 	}
 	for _, raw := range bad {
 		assert.True(t, ids[undecodableID([]byte(raw))], "no record for %.20q", raw)
@@ -184,6 +188,19 @@ func TestRequeueMovesUndecodableEntriesToDead(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, len(bad), count)
 	for _, d := range dead {
+		// Still whole after the trip through the retry script.
+		raw, ok := UndecodableJobRaw(d.Job)
+		assert.True(t, ok)
+		assert.Equal(t, d.ID, undecodableID(raw))
+		assert.Equal(t, ErrNotRetried, client.RetryDeadJob(d.DiedAt, d.ID))
+	}
+	dead, _, err = client.DeadJobs(1)
+	require.NoError(t, err)
+	require.Len(t, dead, len(bad))
+	for _, d := range dead {
+		raw, ok := UndecodableJobRaw(d.Job)
+		assert.True(t, ok)
+		assert.Equal(t, d.ID, undecodableID(raw))
 		assert.NoError(t, client.DeleteDeadJob(d.DiedAt, d.ID))
 	}
 	assert.EqualValues(t, 0, zsetSize(pool, redisKeyDead(ns)))
@@ -517,6 +534,9 @@ func TestWorkerDeadLettersUndecodableJobAndReleasesLock(t *testing.T) {
 	assert.Equal(t, UndecodableJobName, dead[0].Name)
 	assert.Equal(t, undecodableID([]byte(poison)), dead[0].ID)
 	assert.Equal(t, "foo", dead[0].Args["queue"])
+	raw, ok := UndecodableJobRaw(dead[0].Job)
+	assert.True(t, ok)
+	assert.Equal(t, poison, string(raw))
 	assert.Equal(t, true, dead[0].Args["undecodable"])
 	assert.NoError(t, client.DeleteDeadJob(dead[0].DiedAt, dead[0].ID))
 
@@ -623,4 +643,359 @@ func TestWorkerIgnoresForeignUniqueKey(t *testing.T) {
 	exists, err := redis.Int(redisDo(t, pool, "EXISTS", key), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, exists)
+}
+
+// The retry-all script of earlier versions of this library, which may still
+// run against the same Redis from a dashboard or client that was not upgraded.
+const previousLuaRequeueAllDeadCmd = `
+local jobs, i, j, queue, found, requeuedCount
+jobs = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', 0, ARGV[3])
+local jobCount = #jobs
+requeuedCount = 0
+for i=1,jobCount do
+  j = cjson.decode(jobs[i])
+  redis.call('zrem', KEYS[1], jobs[i])
+  queue = ARGV[1] .. j['name']
+  found = false
+  for _,v in pairs(KEYS) do
+    if v == queue then
+      j['t'] = tonumber(ARGV[2])
+      j['fails'] = nil
+      j['failed_at'] = nil
+      j['err'] = nil
+      redis.call('lpush', queue, cjson.encode(j))
+      requeuedCount = requeuedCount + 1
+      found = true
+      break
+    end
+  end
+  if not found then
+    j['err'] = 'unknown job when requeueing'
+    j['failed_at'] = tonumber(ARGV[2])
+    redis.call('zadd', KEYS[1], ARGV[2] + 5, cjson.encode(j))
+  end
+end
+return requeuedCount
+`
+
+func TestUndecodableRecordKeepsRawEntry(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	small := "\x00\xff not json, \"quoted\" \\ and \n control bytes"
+	atCap := strings.Repeat("x", undecodableRawCap)
+	overCap := strings.Repeat("y", undecodableRawCap+1)
+	for i, raw := range []string{small, atCap, overCap} {
+		redisDo(t, pool, "ZADD", redisKeyScheduled(ns), now-100+int64(i), raw)
+	}
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+	re.start()
+	re.drain()
+	re.stop()
+	require.EqualValues(t, 3, zsetSize(pool, redisKeyDead(ns)))
+
+	check := func() {
+		t.Helper()
+		dead, _, err := NewClient(ns, pool).DeadJobs(1)
+		require.NoError(t, err)
+		require.Len(t, dead, 3)
+		recovered := map[string]bool{}
+		for _, d := range dead {
+			assert.Equal(t, UndecodableJobName, d.Name)
+			raw, ok := UndecodableJobRaw(d.Job)
+			if !ok {
+				// Too large to keep: size, SHA-1 and a prefix remain.
+				assert.Equal(t, undecodableID([]byte(overCap)), d.ID)
+				assert.EqualValues(t, len(overCap), d.Args["raw_size"])
+				assert.Equal(t, strings.Repeat("79", undecodablePrefixBytes), d.Args["raw_prefix_hex"])
+				continue
+			}
+			recovered[string(raw)] = true
+		}
+		assert.True(t, recovered[small], "small entry not recovered")
+		assert.True(t, recovered[atCap], "entry at the cap not recovered")
+		assert.Len(t, recovered, 2)
+	}
+	check()
+
+	// The records survive the previous version's retry-all script as well.
+	_, err := redis.NewScript(1, previousLuaRequeueAllDeadCmd).Do(pool.Get(), redisKeyDead(ns), redisKeyJobsPrefix(ns), now+10, 1000)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, zsetSize(pool, redisKeyDead(ns)))
+	check()
+
+	// The same record is built on the Go side, for entries a worker fetches.
+	for _, raw := range []string{small, atCap, overCap} {
+		job := undecodableJob([]byte(raw), "reason", "foo", now)
+		got, ok := UndecodableJobRaw(job)
+		assert.Equal(t, len(raw) <= undecodableRawCap, ok)
+		if ok {
+			assert.Equal(t, raw, string(got))
+		}
+	}
+	_, ok := UndecodableJobRaw(&Job{Name: "foo", Args: Q{"raw_hex": "00"}})
+	assert.False(t, ok)
+}
+
+// --- requeue scan budget ---
+
+func TestRequeueScanIsBoundedByBytes(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	// Twenty foreign jobs of 300 KB each: three times the byte budget.
+	const foreign = 20
+	padding := strings.Repeat("p", 300<<10)
+	for i := 0; i < foreign; i++ {
+		redisDo(t, pool, "ZADD", redisKeyScheduled(ns), now-1000+int64(i),
+			fmt.Sprintf(`{"name":"other","id":"o%d","t":1,"args":{"p":"%s"}}`, i, padding))
+	}
+	redisDo(t, pool, "ZADD", redisKeyScheduled(ns), now-10, `{"name":"foo","id":"mine","t":1,"args":{}}`)
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+
+	// One call stops when it has inspected requeueScanBytes and reports how
+	// far it got; the next resumes there.
+	calls := 0
+	offsets := []int{}
+	for {
+		status := re.process()
+		calls++
+		if status == requeueDone {
+			break
+		}
+		require.Equal(t, requeueMore, status)
+		offsets = append(offsets, re.scanOffset)
+		require.Less(t, calls, 50)
+	}
+	perCall := requeueScanBytes / len(padding)
+	require.NotEmpty(t, offsets)
+	assert.Equal(t, perCall, offsets[0])
+	for i := 1; i < len(offsets); i++ {
+		assert.Equal(t, perCall, offsets[i]-offsets[i-1])
+	}
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, foreign, zsetSize(pool, redisKeyScheduled(ns)))
+	assert.Equal(t, 0, re.scanOffset)
+}
+
+// An entry larger than the whole byte budget is still stepped over.
+func TestRequeueScanPassesEntryLargerThanBudget(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	redisDo(t, pool, "ZADD", redisKeyScheduled(ns), now-1000,
+		`{"name":"other","id":"huge","t":1,"args":{"p":"`+strings.Repeat("p", requeueScanBytes+1)+`"}}`)
+	redisDo(t, pool, "ZADD", redisKeyScheduled(ns), now-10, `{"name":"foo","id":"mine","t":1,"args":{}}`)
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+	re.start()
+	re.drain()
+	re.stop()
+
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, 1, zsetSize(pool, redisKeyScheduled(ns)))
+}
+
+// Known jobs behind a foreign backlog are moved many per call, and the
+// backlog is not decoded again for each of them.
+func TestRequeueMovesManyKnownJobsPerCall(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	const foreign = requeueScanLimit - 1
+	const known = 3000
+	conn := pool.Get()
+	defer conn.Close()
+	for i := 0; i < foreign; i++ {
+		conn.Send("ZADD", redisKeyScheduled(ns), now-5000, fmt.Sprintf(`{"name":"other","id":"o%d","t":1,"args":{}}`, i))
+	}
+	for i := 0; i < known; i++ {
+		conn.Send("ZADD", redisKeyScheduled(ns), now-10, fmt.Sprintf(`{"name":"foo","id":"k%d","t":1,"args":{}}`, i))
+	}
+	_, err := conn.Do("")
+	require.NoError(t, err)
+	require.EqualValues(t, foreign+known, zsetSize(pool, redisKeyScheduled(ns)))
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+
+	// The first call passes the backlog and already moves a job.
+	assert.Equal(t, requeueMoved, re.process())
+	assert.Equal(t, foreign, re.scanOffset)
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+
+	// Each further call starts behind the backlog and moves a full scan's worth.
+	calls := 1
+	for re.process() == requeueMoved {
+		calls++
+		assert.Equal(t, foreign, re.scanOffset)
+		require.Less(t, calls, 50)
+	}
+	calls++
+	assert.Equal(t, 1+(known-1+requeueScanLimit-1)/requeueScanLimit, calls)
+	assert.EqualValues(t, known, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, foreign, zsetSize(pool, redisKeyScheduled(ns)))
+}
+
+// --- locks follow the queue a job was fetched from ---
+
+func TestWorkerReleasesLockOfQueueJobWasFetchedFrom(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	ran := 0
+	handler := func(*Job) error { ran++; return nil }
+	jobTypes := map[string]*jobType{
+		"foo": {Name: "foo", JobOptions: JobOptions{Priority: 1, MaxConcurrency: 1, MaxFails: 1}, IsGeneric: true, GenericHandler: handler},
+		"bar": {Name: "bar", JobOptions: JobOptions{Priority: 1, MaxConcurrency: 1, MaxFails: 1}, IsGeneric: true, GenericHandler: handler},
+	}
+	redisDo(t, pool, "SET", redisKeyJobsConcurrency(ns, "foo"), 1)
+	redisDo(t, pool, "SET", redisKeyJobsConcurrency(ns, "bar"), 1)
+
+	// A job in queue "foo" whose JSON names another queue.
+	redisDo(t, pool, "LPUSH", redisKeyJobs(ns, "foo"), `{"name":"bar","id":"misfiled","t":1,"args":{}}`)
+	redisDo(t, pool, "LPUSH", redisKeyJobs(ns, "foo"), `{"name":"foo","id":"next","t":1,"args":{}}`)
+
+	w := newWorker(ns, "1", pool, tstCtxType, nil, jobTypes, nil)
+
+	job, err := w.fetchJob()
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, "misfiled", job.ID)
+	w.processJob(job)
+
+	assert.EqualValues(t, 0, getInt64(pool, redisKeyJobsLock(ns, "foo")))
+	assert.EqualValues(t, 0, hgetInt64(pool, redisKeyJobsLockInfo(ns, "foo"), "1"))
+	assert.EqualValues(t, 0, listSize(pool, redisKeyJobsInProgress(ns, "1", "foo")))
+	// The other queue's lock was never taken, so it must not have been released.
+	assert.Nil(t, redisDo(t, pool, "GET", redisKeyJobsLock(ns, "bar")))
+	assert.Nil(t, redisDo(t, pool, "HGET", redisKeyJobsLockInfo(ns, "bar"), "1"))
+
+	// Queue "foo" is not blocked: its next job can be fetched.
+	job, err = w.fetchJob()
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, "next", job.ID)
+	w.processJob(job)
+	assert.Equal(t, 2, ran)
+	assert.EqualValues(t, 0, getInt64(pool, redisKeyJobsLock(ns, "foo")))
+}
+
+// A unique job whose arguments were updated after it was enqueued runs with
+// the new arguments and still leaves the in-progress list when it finishes.
+func TestWorkerRemovesUpdatedUniqueJobFromInProgress(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	var got interface{}
+	jobTypes := map[string]*jobType{
+		"foo": {Name: "foo", JobOptions: JobOptions{Priority: 1, MaxConcurrency: 1, MaxFails: 1}, IsGeneric: true, GenericHandler: func(j *Job) error {
+			got = j.Args["v"]
+			return nil
+		}},
+	}
+	redisDo(t, pool, "SET", redisKeyJobsConcurrency(ns, "foo"), 1)
+
+	enqueuer := NewEnqueuer(ns, pool)
+	job, err := enqueuer.EnqueueUniqueByKey("foo", Q{"v": "first"}, Q{"key": 1})
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	job, err = enqueuer.EnqueueUniqueByKey("foo", Q{"v": "second"}, Q{"key": 1})
+	require.NoError(t, err)
+	require.Nil(t, job) // a duplicate: only the stored arguments change
+	require.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+
+	w := newWorker(ns, "1", pool, tstCtxType, nil, jobTypes, nil)
+	fetched, err := w.fetchJob()
+	require.NoError(t, err)
+	require.NotNil(t, fetched)
+	w.processJob(fetched)
+
+	assert.Equal(t, "second", got)
+	assert.EqualValues(t, 0, listSize(pool, redisKeyJobsInProgress(ns, "1", "foo")))
+	assert.EqualValues(t, 0, getInt64(pool, redisKeyJobsLock(ns, "foo")))
+}
+
+// --- dead jobs that decode but cannot be encoded again ---
+
+func TestRetryDeadJobKeepsJobItCannotEncode(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	client := NewClient(ns, pool)
+	redisDo(t, pool, "SADD", redisKeyKnownJobs(ns), "foo")
+	// Redis reads 1e999 as infinity, which it refuses to write back.
+	known := `{"name":"foo","id":"inf","t":1,"args":{"x":1e999}}`
+	unknown := `{"name":"nobody","id":"inf2","t":1,"args":{"x":1e999}}`
+	redisDo(t, pool, "ZADD", redisKeyDead(ns), 1000, known)
+	redisDo(t, pool, "ZADD", redisKeyDead(ns), 1000, unknown)
+	redisDo(t, pool, "ZADD", redisKeyDead(ns), 1000, `{"name":"foo","id":"good","t":1,"args":{}}`)
+
+	assert.Equal(t, ErrNotRetried, client.RetryDeadJob(1000, "inf"))
+	assert.Equal(t, ErrNotRetried, client.RetryDeadJob(1000, "inf2"))
+	assert.EqualValues(t, 3, zsetSize(pool, redisKeyDead(ns)))
+	assert.EqualValues(t, 0, listSize(pool, redisKeyJobs(ns, "foo")))
+
+	assert.NoError(t, client.RetryAllDeadJobs())
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.Equal(t, "good", jobOnQueue(pool, redisKeyJobs(ns, "foo")).ID)
+
+	// Both are still in the dead set, byte for byte.
+	members, err := redis.Strings(redisDo(t, pool, "ZRANGE", redisKeyDead(ns), 0, -1), nil)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{known, unknown}, members)
+}
+
+// --- periodic jobs whose arguments cannot be enqueued ---
+
+func TestPeriodicallyEnqueueWithArgsRejectsArgsThatCannotBeEnqueued(t *testing.T) {
+	pool := newTestPool(":6379")
+	wp := NewWorkerPool(TestContext{}, 1, "work", pool)
+	assert.Panics(t, func() { wp.PeriodicallyEnqueueWithArgs("* * * * *", "foo", nestedArgs(MaxJobArgsDepth+1)) })
+	assert.Panics(t, func() {
+		wp.PeriodicallyEnqueueWithArgs("* * * * *", "foo", Q{"a": strings.Repeat("x", MaxJobPayloadBytes)})
+	})
+	assert.NotPanics(t, func() { wp.PeriodicallyEnqueueWithArgs("* * * * *", "foo", nestedArgs(MaxJobArgsDepth)) })
+}
+
+func TestPeriodicEnqueuerContinuesPastJobItCannotEnqueue(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	setNowEpochSecondsMock(1468359453)
+	defer resetNowEpochSecondsMock()
+
+	var pjs []*periodicJob
+	pjs = appendPeriodicJob(pjs, "0 * * * * *", "too_deep")
+	pjs[0].args = nestedArgs(MaxJobArgsDepth + 1)
+	pjs = appendPeriodicJob(pjs, "0 * * * * *", "after")
+	redisDo(t, pool, "HSET", redisKeyPeriodicSchedules(ns), "stored",
+		`{"name":"stored","job_name":"stored_job","spec":"* * * * *","enabled":true}`)
+
+	pe := newPeriodicEnqueuer(ns, pool, pjs)
+	assert.NoError(t, pe.enqueue())
+
+	raws, err := redis.Strings(redisDo(t, pool, "ZRANGE", redisKeyScheduled(ns), 0, -1), nil)
+	require.NoError(t, err)
+	names := map[string]int{}
+	for _, raw := range raws {
+		job, err := newJob([]byte(raw), nil, nil)
+		require.NoError(t, err)
+		names[job.Name]++
+	}
+	assert.Equal(t, map[string]int{"after": 4, "stored_job": 4}, names)
+	assert.EqualValues(t, 1468359453, getInt64(pool, redisKeyLastPeriodicEnqueue(ns)))
 }

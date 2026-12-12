@@ -303,6 +303,10 @@ func (w *worker) getAndDeleteUniqueJob(job *Job) *Job {
 		logError("worker.delete_unique_job.updated_job", err)
 		return nil
 	}
+	// The in-progress list holds the bytes that were fetched, not the bytes
+	// stored under the unique key, and it is by those that the entry is
+	// removed when the job finishes.
+	jobWithArgs.rawJSON = job.rawJSON
 
 	return jobWithArgs
 }
@@ -311,10 +315,19 @@ func (w *worker) removeJobFromInProgress(job *Job, fate terminateOp, history ter
 	conn := w.pool.Get()
 	defer conn.Close()
 
+	// Release the lock of the queue the job was fetched from, which is the
+	// one the fetch script took. The name inside the job's JSON can differ
+	// from it, and releasing by that name would leave this queue's lock held
+	// and push the other queue's below zero.
+	queueKey := string(job.dequeuedFrom)
+	if queueKey == "" {
+		queueKey = redisKeyJobs(w.namespace, job.Name)
+	}
+
 	conn.Send("MULTI")
 	conn.Send("LREM", job.inProgQueue, 1, job.rawJSON)
-	conn.Send("DECR", redisKeyJobsLock(w.namespace, job.Name))
-	conn.Send("HINCRBY", redisKeyJobsLockInfo(w.namespace, job.Name), w.poolID, -1)
+	conn.Send("DECR", queueKey+redisSuffixLock)
+	conn.Send("HINCRBY", queueKey+redisSuffixLockInfo, w.poolID, -1)
 	fate(conn)
 	history(conn)
 	if _, err := conn.Do("EXEC"); err != nil {

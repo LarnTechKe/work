@@ -99,8 +99,11 @@ func (pe *periodicEnqueuer) enqueue() error {
 			logError("periodic_enqueuer.enqueue", fmt.Errorf("skipping periodic job %s: the cron expression %q never fires", pj.jobName, pj.spec))
 			continue
 		}
+		// One job that cannot be enqueued must not keep the others, or the
+		// Redis-stored schedules, from running.
 		if err := pe.enqueuePeriodicJob(conn, pj, nowTime, horizon); err != nil {
-			return err
+			logError("periodic_enqueuer.enqueue_periodic_job", fmt.Errorf("skipping periodic job %s: %v", pj.jobName, err))
+			continue
 		}
 	}
 

@@ -158,20 +158,45 @@ func TestRequeueReachesKnownJobBeyondScanLimit(t *testing.T) {
 
 	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
 
-	// Each call inspects a bounded number of entries and then yields.
-	assert.False(t, re.process())
+	// Each call inspects a bounded number of entries, reports how far it got
+	// and yields.
+	assert.Equal(t, requeueMore, re.process())
 	assert.Equal(t, requeueScanLimit, re.scanOffset)
 	assert.EqualValues(t, 0, listSize(pool, redisKeyJobs(ns, "foo")))
-	assert.False(t, re.process())
+	assert.Equal(t, requeueMore, re.process())
 	assert.Equal(t, 2*requeueScanLimit, re.scanOffset)
 
-	// The third call reaches the known job.
-	assert.True(t, re.process())
+	// The third call reaches the known job and the end of the set, after
+	// which scanning starts from the front again.
+	assert.Equal(t, requeueDone, re.process())
 	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
-
-	// Then the end of the set, after which scanning starts from the front again.
-	assert.False(t, re.process())
 	assert.Equal(t, 0, re.scanOffset)
 	assert.EqualValues(t, unknown, zsetSize(pool, redisKeyScheduled(ns)))
 	assert.EqualValues(t, 0, zsetSize(pool, redisKeyDead(ns)))
+}
+
+// Draining does not stop at the scan limit.
+func TestRequeueDrainContinuesPastScanLimit(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	const unknown = 2*requeueScanLimit + 50
+	conn := pool.Get()
+	defer conn.Close()
+	for i := 0; i < unknown; i++ {
+		conn.Send("ZADD", redisKeyScheduled(ns), now-1000, fmt.Sprintf(`{"name":"other","id":"o%d","t":1,"args":{}}`, i))
+	}
+	conn.Send("ZADD", redisKeyScheduled(ns), now-10, `{"name":"foo","id":"mine","t":1,"args":{}}`)
+	_, err := conn.Do("")
+	assert.NoError(t, err)
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+	re.start()
+	re.drain()
+	re.stop()
+
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.EqualValues(t, unknown, zsetSize(pool, redisKeyScheduled(ns)))
 }
