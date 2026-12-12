@@ -1,8 +1,14 @@
 services:
   webui:
     build: .
+    # The UI has no login of its own and can enqueue, retry and delete jobs, so
+    # it is published on this machine only. To reach it from elsewhere, tunnel
+    # (ssh -L 5040:localhost:5040 host) or put a reverse proxy that
+    # authenticates users in front of it (Caddy, nginx or Traefik with basic
+    # auth or SSO, over TLS). Set WEBUI_BIND=0.0.0.0 only on a network where
+    # everyone who can reach the port may manage the jobs.
     ports:
-      - "${WEBUI_PORT:-5040}:5040"
+      - "${WEBUI_BIND:-127.0.0.1}:${WEBUI_PORT:-5040}:5040"
     command:
       - -redis
       - ${REDIS_URL:-redis://localhost:6379}
