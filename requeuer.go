@@ -13,6 +13,11 @@ type requeuer struct {
 	redisRequeueScript *redis.Script
 	redisRequeueArgs   []interface{}
 
+	// scanOffset is how many due entries the next call skips. It is only
+	// non-zero while more than requeueScanLimit due entries that this pool
+	// does not handle sit in front of the rest of the set.
+	scanOffset int
+
 	stopChan         chan struct{}
 	doneStoppingChan chan struct{}
 
@@ -29,6 +34,8 @@ func newRequeuer(namespace string, pool *redis.Pool, requeueKey string, jobNames
 	}
 	args = append(args, redisKeyJobsPrefix(namespace)) // ARGV[1]
 	args = append(args, 0)                             // ARGV[2] -- NOTE: We're going to change this one on every call
+	args = append(args, 0)                             // ARGV[3] -- scan offset, also changed on every call
+	args = append(args, requeueScanLimit)              // ARGV[4]
 
 	return &requeuer{
 		namespace: namespace,
@@ -87,24 +94,34 @@ func (r *requeuer) process() bool {
 	conn := r.pool.Get()
 	defer conn.Close()
 
-	r.redisRequeueArgs[len(r.redisRequeueArgs)-1] = nowEpochSeconds()
+	n := len(r.redisRequeueArgs)
+	r.redisRequeueArgs[n-3] = nowEpochSeconds()
+	r.redisRequeueArgs[n-2] = r.scanOffset
 
 	res, err := redis.String(r.redisRequeueScript.Do(conn, r.redisRequeueArgs...))
 	if err == redis.ErrNil {
+		r.scanOffset = 0
 		return false
 	} else if err != nil {
+		r.scanOffset = 0
 		logError("requeuer.process", err)
 		return false
 	}
 
-	if res == "" {
-		return false
-	} else if res == "skip" {
-		// Job belongs to a different worker pool; leave it in the queue.
-		return false
-	} else if res == "ok" {
+	switch res {
+	case "ok":
+		// One entry moved; there may be more behind it.
 		return true
+	case "more":
+		// Everything inspected belongs to other worker pools and more is due.
+		// Look further into the set on the next tick rather than now, so a
+		// large backlog of foreign jobs is not rescanned in a tight loop.
+		r.scanOffset += requeueScanLimit
+		return false
+	default:
+		// "skip": the remaining due jobs belong to other worker pools; leave
+		// them in the set and start from the front again next time.
+		r.scanOffset = 0
+		return false
 	}
-
-	return false
 }

@@ -154,7 +154,10 @@ func (wp *WorkerPool) Job(name string, fn interface{}) *WorkerPool {
 
 // JobWithOptions adds a handler for 'name' jobs as per the Job function, but permits you specify additional options
 // such as a job's priority, retry count, and whether to send dead jobs to the dead job queue or trash them.
+// Like the other registration errors (a bad handler signature, an out-of-range priority), a name that does not pass
+// ValidateJobName panics.
 func (wp *WorkerPool) JobWithOptions(name string, jobOpts JobOptions, fn interface{}) *WorkerPool {
+	mustValidJobName(name)
 	jobOpts = applyDefaultsAndValidate(jobOpts)
 
 	vfn := reflect.ValueOf(fn)
@@ -183,7 +186,11 @@ func (wp *WorkerPool) JobWithOptions(name string, jobOpts JobOptions, fn interfa
 // or JobWithOptions, these names are NOT added to the workers' fetch list, so
 // this pool will never consume jobs from those queues. Use this when a process
 // enqueues delayed jobs that are handled by a different worker pool instance.
+// A name that does not pass ValidateJobName panics.
 func (wp *WorkerPool) AddKnownJobNames(names ...string) *WorkerPool {
+	for _, name := range names {
+		mustValidJobName(name)
+	}
 	wp.knownJobNames = append(wp.knownJobNames, names...)
 	return wp
 }
@@ -197,13 +204,19 @@ func (wp *WorkerPool) PeriodicallyEnqueue(spec string, jobName string) *WorkerPo
 }
 
 // PeriodicallyEnqueueWithArgs works like PeriodicallyEnqueue but also sets
-// the provided args on each enqueued job instance.
+// the provided args on each enqueued job instance. It panics when the spec
+// does not parse or never fires, or jobName does not pass ValidateJobName.
 func (wp *WorkerPool) PeriodicallyEnqueueWithArgs(spec string, jobName string, args map[string]interface{}) *WorkerPool {
 	p := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+	mustValidJobName(jobName)
 
 	schedule, err := p.Parse(spec)
 	if err != nil {
 		panic(err)
+	}
+	if !scheduleFires(schedule) {
+		panic(fmt.Sprintf("work: the cron expression %q never fires", spec))
 	}
 
 	wp.periodicJobs = append(wp.periodicJobs, &periodicJob{jobName: jobName, spec: spec, schedule: schedule, args: args})
@@ -340,6 +353,13 @@ func (wp *WorkerPool) writeConcurrencyControlsToRedis() {
 		if _, err := conn.Do("SET", redisKeyJobsConcurrency(wp.namespace, jobName), jobType.MaxConcurrency); err != nil {
 			logError("write_concurrency_controls_max_concurrency", err)
 		}
+	}
+}
+
+// mustValidJobName will panic if name cannot be used as a job name
+func mustValidJobName(name string) {
+	if err := ValidateJobName(name); err != nil {
+		panic(err.Error())
 	}
 }
 

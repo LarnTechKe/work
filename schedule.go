@@ -48,7 +48,23 @@ func (c *Client) PeriodicSchedules() ([]*PeriodicSchedule, error) {
 
 // AddPeriodicSchedule adds or updates a named periodic schedule in Redis.
 // The schedule will be picked up by the periodic enqueuer on its next cycle.
+//
+// It returns an error without storing anything when the schedule has no name,
+// its job name does not pass ValidateJobName, its cron expression does not
+// parse or never fires (see ParsePeriodicSpec), or its arguments are too large
+// or too deeply nested to enqueue.
 func (c *Client) AddPeriodicSchedule(schedule *PeriodicSchedule) error {
+	if schedule.Name == "" {
+		return fmt.Errorf("work: the periodic schedule has no name")
+	}
+	if _, err := ParsePeriodicSpec(schedule.Spec); err != nil {
+		return err
+	}
+	probe := &Job{Name: schedule.JobName, ID: makeUniquePeriodicID(schedule.JobName, schedule.Spec, 0), Args: schedule.Args}
+	if _, err := probe.serializeChecked(); err != nil {
+		return err
+	}
+
 	now := time.Now().Unix()
 	if schedule.CreatedAt == 0 {
 		schedule.CreatedAt = now
@@ -120,12 +136,50 @@ var periodicSpecParser = cron.NewParser(cron.SecondOptional | cron.Minute | cron
 
 // ParsePeriodicSpec parses a cron expression the way the periodic enqueuer
 // does for Redis-stored schedules: five fields, or six with leading seconds.
+// An expression that parses but never fires, such as "0 0 30 2 *" (the 30th of
+// February), is an error.
 func ParsePeriodicSpec(spec string) (cron.Schedule, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return nil, fmt.Errorf("the cron expression is empty")
 	}
-	return periodicSpecParser.Parse(spec)
+	schedule, err := periodicSpecParser.Parse(spec)
+	if err != nil {
+		return nil, err
+	}
+	if !scheduleFires(schedule) {
+		return nil, fmt.Errorf("the cron expression %q never fires", spec)
+	}
+	return schedule, nil
+}
+
+// scheduleFires reports whether a schedule has a next run. The cron library
+// returns the zero time for an expression that matches no date.
+func scheduleFires(schedule cron.Schedule) bool {
+	now := time.Now()
+	return schedule.Next(now).After(now)
+}
+
+// maxPeriodicTicks bounds how many runs of one schedule are created per pass.
+// At one run a second the horizon holds 240.
+const maxPeriodicTicks = 1000
+
+// periodicTicks returns the times at which a schedule fires after now and
+// before horizon. It stops as soon as the schedule stops advancing: a schedule
+// that never fires answers Next with the zero time, which is before any
+// horizon and would otherwise never end the loop.
+func periodicTicks(schedule cron.Schedule, now, horizon time.Time) []time.Time {
+	var ticks []time.Time
+	prev := now
+	for len(ticks) < maxPeriodicTicks {
+		t := schedule.Next(prev)
+		if t.IsZero() || !t.After(prev) || !t.Before(horizon) {
+			break
+		}
+		ticks = append(ticks, t)
+		prev = t
+	}
+	return ticks
 }
 
 // PeriodicJobID is the ID of the job a schedule enqueues for one tick.
@@ -162,6 +216,9 @@ func (c *Client) SeedPeriodicSchedule(s *PeriodicSchedule) (int, error) {
 	if !s.Enabled {
 		return 0, nil
 	}
+	if err := ValidateJobName(s.JobName); err != nil {
+		return 0, err
+	}
 	schedule, err := ParsePeriodicSpec(s.Spec)
 	if err != nil {
 		return 0, err
@@ -173,7 +230,7 @@ func (c *Client) SeedPeriodicSchedule(s *PeriodicSchedule) (int, error) {
 	now := time.Unix(nowEpochSeconds(), 0)
 	horizon := now.Add(periodicEnqueuerHorizon)
 	seeded := 0
-	for t := schedule.Next(now); t.Before(horizon); t = schedule.Next(t) {
+	for _, t := range periodicTicks(schedule, now, horizon) {
 		epoch := t.Unix()
 		job := &Job{
 			Name:       s.JobName,
@@ -181,7 +238,7 @@ func (c *Client) SeedPeriodicSchedule(s *PeriodicSchedule) (int, error) {
 			EnqueuedAt: epoch,
 			Args:       s.Args,
 		}
-		rawJSON, err := job.serialize()
+		rawJSON, err := job.serializeChecked()
 		if err != nil {
 			return seeded, err
 		}

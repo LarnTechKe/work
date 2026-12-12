@@ -1,6 +1,7 @@
 package work
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,5 +105,73 @@ func TestRequeueSkipsPastUnknownJob(t *testing.T) {
 
 	assert.EqualValues(t, 2, listSize(pool, redisKeyJobs(ns, "bar")))
 	assert.EqualValues(t, 1, zsetSize(pool, redisKeyScheduled(ns)), "the unknown job stays for a pool that knows it")
+	assert.EqualValues(t, 0, zsetSize(pool, redisKeyDead(ns)))
+}
+
+// More due jobs of other pools than one batch holds must not hide a job this
+// pool handles, and must stay where they are for the pool that owns them.
+func TestRequeuePagesPastManyUnknownJobs(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	const unknown = 3*requeueScanBatch + 50
+	conn := pool.Get()
+	defer conn.Close()
+	for i := 0; i < unknown; i++ {
+		conn.Send("ZADD", redisKeyScheduled(ns), now-1000, fmt.Sprintf(`{"name":"other","id":"o%d","t":1,"args":{}}`, i))
+	}
+	conn.Send("ZADD", redisKeyScheduled(ns), now-10, `{"name":"foo","id":"mine","t":1,"args":{}}`)
+	conn.Send("ZADD", redisKeyScheduled(ns), now+1000, `{"name":"foo","id":"later","t":1,"args":{}}`)
+	_, err := conn.Do("")
+	assert.NoError(t, err)
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+	re.start()
+	re.drain()
+	re.stop()
+
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.Equal(t, "mine", jobOnQueue(pool, redisKeyJobs(ns, "foo")).ID)
+	assert.EqualValues(t, unknown+1, zsetSize(pool, redisKeyScheduled(ns)))
+	assert.EqualValues(t, 0, zsetSize(pool, redisKeyDead(ns)))
+}
+
+// Beyond the per-call scan limit the requeuer keeps its place between calls,
+// so a known job is reached however many foreign jobs are due before it.
+func TestRequeueReachesKnownJobBeyondScanLimit(t *testing.T) {
+	pool := newTestPool(":6379")
+	ns := "work"
+	cleanKeyspace(ns, pool)
+
+	now := nowEpochSeconds()
+	const unknown = 2*requeueScanLimit + 50
+	conn := pool.Get()
+	defer conn.Close()
+	for i := 0; i < unknown; i++ {
+		conn.Send("ZADD", redisKeyScheduled(ns), now-1000, fmt.Sprintf(`{"name":"other","id":"o%d","t":1,"args":{}}`, i))
+	}
+	conn.Send("ZADD", redisKeyScheduled(ns), now-10, `{"name":"foo","id":"mine","t":1,"args":{}}`)
+	_, err := conn.Do("")
+	assert.NoError(t, err)
+
+	re := newRequeuer(ns, pool, redisKeyScheduled(ns), []string{"foo"})
+
+	// Each call inspects a bounded number of entries and then yields.
+	assert.False(t, re.process())
+	assert.Equal(t, requeueScanLimit, re.scanOffset)
+	assert.EqualValues(t, 0, listSize(pool, redisKeyJobs(ns, "foo")))
+	assert.False(t, re.process())
+	assert.Equal(t, 2*requeueScanLimit, re.scanOffset)
+
+	// The third call reaches the known job.
+	assert.True(t, re.process())
+	assert.EqualValues(t, 1, listSize(pool, redisKeyJobs(ns, "foo")))
+
+	// Then the end of the set, after which scanning starts from the front again.
+	assert.False(t, re.process())
+	assert.Equal(t, 0, re.scanOffset)
+	assert.EqualValues(t, unknown, zsetSize(pool, redisKeyScheduled(ns)))
 	assert.EqualValues(t, 0, zsetSize(pool, redisKeyDead(ns)))
 }
