@@ -23,6 +23,13 @@
 # refused and left out of the pickers.
 #
 # restrict: true
+#
+# ALLOWED HOSTS: list the names the dashboard is reached by to have requests
+# for any other Host refused. This stops a hostile web page that points its own
+# domain at this server (DNS rebinding), which matters when the dashboard is
+# reachable without signing in, as on localhost.
+#
+# allowed_hosts: [localhost, 127.0.0.1]
 workspaces:
   - name: production
     redis: ${REDIS_PROD_URL}

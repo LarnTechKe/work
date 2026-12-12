@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -64,9 +65,25 @@ func (ws Workspace) DefaultDB() int {
 }
 
 const (
-	defaultMaxIdle   = 3
-	defaultMaxActive = 3
+	defaultMaxIdle = 3
+	// Enough for a few browser tabs polling at once: a request holds one
+	// connection, and briefly two where the client nests one call in another.
+	defaultMaxActive = 10
 )
+
+// Connection timeouts, so a Redis that stops answering fails the request
+// instead of holding its connection for good.
+const (
+	redisReadTimeout  = 30 * time.Second
+	redisWriteTimeout = 10 * time.Second
+)
+
+// poolWaitTimeout is how long a request waits for its turn on a busy pool
+// before it is told to try again. A variable so tests can shorten it.
+var poolWaitTimeout = 10 * time.Second
+
+// errPoolBusy is what a request gets when a pool has no room for it.
+var errPoolBusy = errors.New("the dashboard has too many requests in progress for this workspace; try again shortly")
 
 type poolKey struct {
 	workspace string
@@ -124,6 +141,50 @@ type poolEntry struct {
 	refs     int
 	evicted  bool
 	used     uint64
+
+	// slots admits requests to the pool, half as many as it has
+	// connections: the client sometimes takes a second connection while
+	// holding the first, and requests that each hold one and wait for
+	// another would never finish. Nil when the pool is unlimited.
+	slots chan struct{}
+}
+
+func newPoolEntry(key poolKey, pool *redis.Pool) *poolEntry {
+	entry := &poolEntry{key: key, pool: pool}
+	if pool.MaxActive > 0 {
+		entry.slots = make(chan struct{}, max(1, pool.MaxActive/2))
+	}
+	return entry
+}
+
+// enter waits for room on the pool, for at most poolWaitTimeout or until the
+// request is abandoned. A request that got in must call leave.
+func (e *poolEntry) enter(ctx context.Context) error {
+	if e.slots == nil {
+		return nil
+	}
+	select {
+	case e.slots <- struct{}{}:
+		return nil
+	default:
+	}
+
+	timer := time.NewTimer(poolWaitTimeout)
+	defer timer.Stop()
+	select {
+	case e.slots <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return errPoolBusy
+	case <-ctx.Done():
+		return errPoolBusy
+	}
+}
+
+func (e *poolEntry) leave() {
+	if e.slots != nil {
+		<-e.slots
+	}
 }
 
 // view is the resolved (workspace, database, namespace) triple that a single
@@ -212,7 +273,9 @@ func newRegistry(workspaces []Workspace, restrict bool) (*registry, error) {
 
 		if ws.Pool != nil {
 			key := poolKey{workspace: ws.Name, db: ws.DB}
-			r.pools[key] = &poolEntry{key: key, pool: ws.Pool, keep: true, external: true}
+			entry := newPoolEntry(key, ws.Pool)
+			entry.keep, entry.external = true, true
+			r.pools[key] = entry
 		}
 	}
 
@@ -368,17 +431,18 @@ func (r *registry) acquirePoolLocked(ws *Workspace, db int) (*poolEntry, error) 
 		if ws.Addr == "" {
 			return nil, fmt.Errorf("workspace %q has no redis address configured, so only database %d is reachable", ws.Name, ws.DB)
 		}
-		entry = &poolEntry{
-			key:  key,
-			keep: db == ws.DB,
-			pool: &redis.Pool{
-				MaxActive:   ws.MaxActive,
-				MaxIdle:     ws.MaxIdle,
-				IdleTimeout: 240 * time.Second,
-				Wait:        true,
-				Dial:        func() (redis.Conn, error) { return r.dial(ws, db) },
-			},
-		}
+		entry = newPoolEntry(key, &redis.Pool{
+			MaxActive:   ws.MaxActive,
+			MaxIdle:     ws.MaxIdle,
+			IdleTimeout: 240 * time.Second,
+			// Never wait inside the pool: redigo's wait has no time limit,
+			// so a pool whose connections are all held would hang every
+			// later request. Requests queue in poolEntry.enter instead,
+			// and a pool that is exhausted all the same reports an error.
+			Wait: false,
+			Dial: func() (redis.Conn, error) { return r.dial(ws, db) },
+		})
+		entry.keep = db == ws.DB
 		r.pools[key] = entry
 		r.evictPoolsLocked(entry)
 	}
@@ -619,13 +683,18 @@ func dial(ws *Workspace, db int) (redis.Conn, error) {
 		err  error
 	)
 
-	timeout := redis.DialConnectTimeout(dialConnectTimeout)
+	options := []redis.DialOption{
+		redis.DialConnectTimeout(dialConnectTimeout),
+		redis.DialReadTimeout(redisReadTimeout),
+		redis.DialWriteTimeout(redisWriteTimeout),
+	}
 	if isRedisURL(ws.Addr) {
-		conn, err = redis.DialURL(ws.Addr, timeout)
-	} else if ws.Password != "" {
-		conn, err = redis.Dial("tcp", ws.Addr, timeout, redis.DialPassword(ws.Password))
+		conn, err = redis.DialURL(ws.Addr, options...)
 	} else {
-		conn, err = redis.Dial("tcp", ws.Addr, timeout)
+		if ws.Password != "" {
+			options = append(options, redis.DialPassword(ws.Password))
+		}
+		conn, err = redis.Dial("tcp", ws.Addr, options...)
 	}
 	if err != nil {
 		return nil, err

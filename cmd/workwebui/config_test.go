@@ -206,3 +206,20 @@ func TestInvalidRedisURLFailsWithoutLeaking(t *testing.T) {
 	assert.Contains(t, err.Error(), `workspace "a"`)
 	assert.NotContains(t, err.Error(), "s3cr")
 }
+
+func TestLoadConfigAllowedHosts(t *testing.T) {
+	path := writeConfig(t, "ws.yaml", "allowed_hosts:\n  - localhost\n  - jobs.example.org\nworkspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err := loadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"localhost", "jobs.example.org"}, options.AllowedHosts)
+
+	path = writeConfig(t, "ws.json", `{"allowed_hosts": ["localhost"], "workspaces": [{"name": "a", "redis": "h:6379"}]}`)
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"localhost"}, options.AllowedHosts)
+
+	path = writeConfig(t, "plain.yaml", "workspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.Empty(t, options.AllowedHosts)
+}

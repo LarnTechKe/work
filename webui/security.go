@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -123,6 +124,12 @@ func sameOrigin(r *http.Request, origin string) bool {
 		// Includes the opaque "null" origin of sandboxed and file documents.
 		return false
 	}
+	// Only a web page can be this server's own origin. The scheme is not
+	// compared with the connection's: behind a TLS-terminating proxy the
+	// page is https while this server sees http.
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
@@ -152,5 +159,60 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst interface{}) bool {
 		return false
 	}
 	renderBadRequest(w, fmt.Errorf("the request is not valid JSON: %v", err))
+	return false
+}
+
+// allowHosts refuses requests addressed to a host name that is not in the
+// list. With an empty list every host is accepted.
+//
+// Both Host and any X-Forwarded-Host must be listed. Accepting a listed
+// X-Forwarded-Host in place of an unlisted Host would undo the protection: a
+// page reaching the server through DNS rebinding is same-origin with it and
+// free to add that header.
+func allowHosts(allowed []string, next http.Handler) http.Handler {
+	if len(allowed) == 0 {
+		return next
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts := []string{r.Host}
+		for _, forwarded := range r.Header.Values("X-Forwarded-Host") {
+			for _, host := range strings.Split(forwarded, ",") {
+				hosts = append(hosts, strings.TrimSpace(host))
+			}
+		}
+		for _, host := range hosts {
+			if !hostAllowed(allowed, host) {
+				renderStatus(w, http.StatusForbidden,
+					errors.New("this server is not configured to answer for the host name in the request; add it to allowed_hosts"))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hostAllowed matches a Host header value against the allowed entries. An
+// entry without a port matches the host on any port.
+func hostAllowed(allowed []string, host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.Trim(name, "[]")
+
+	for _, entry := range allowed {
+		entry = strings.ToLower(strings.TrimSpace(entry))
+		if entry == "" {
+			continue
+		}
+		if entry == host || strings.Trim(entry, "[]") == name {
+			return true
+		}
+	}
 	return false
 }

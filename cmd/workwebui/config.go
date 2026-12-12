@@ -18,8 +18,11 @@ type config struct {
 	// Restrict limits every workspace to the (db, namespace) pairs declared
 	// here for its Redis endpoint, instead of every database and namespace
 	// the endpoint holds.
-	Restrict   bool              `yaml:"restrict" json:"restrict"`
-	Workspaces []workspaceConfig `yaml:"workspaces" json:"workspaces"`
+	Restrict bool `yaml:"restrict" json:"restrict"`
+	// AllowedHosts lists the host names the server answers to; see
+	// webui.Options.AllowedHosts. Empty means any.
+	AllowedHosts []string          `yaml:"allowed_hosts" json:"allowed_hosts"`
+	Workspaces   []workspaceConfig `yaml:"workspaces" json:"workspaces"`
 }
 
 type workspaceConfig struct {
@@ -100,7 +103,7 @@ func loadConfig(path string) ([]webui.Workspace, webui.Options, error) {
 			path, strings.Join(slices.Compact(slices.Sorted(slices.Values(missing))), ", "))
 	}
 
-	return workspaces, webui.Options{Restrict: cfg.Restrict}, nil
+	return workspaces, webui.Options{Restrict: cfg.Restrict, AllowedHosts: cfg.AllowedHosts}, nil
 }
 
 // expandEnv substitutes ${VAR} and $VAR references from the environment,

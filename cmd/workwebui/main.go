@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/LarnTechKe/work/webui"
@@ -21,6 +22,7 @@ var (
 	redisNamespace = flag.String("ns", defaultNamespace, "redis namespace the UI opens on")
 	webHostPort    = flag.String("listen", ":5040", "hostport to listen for HTTP JSON API")
 	restrict       = flag.Bool("restrict", false, "only serve the databases and namespaces the workspaces declare (same as 'restrict: true' in the config file)")
+	allowedHosts   = flag.String("allowed-hosts", "", "comma-separated host names the server answers to, e.g. localhost,127.0.0.1 (added to 'allowed_hosts' in the config file); empty accepts any")
 )
 
 func main() {
@@ -33,6 +35,11 @@ func main() {
 	}
 	if *restrict {
 		options.Restrict = true
+	}
+	for _, host := range strings.Split(*allowedHosts, ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			options.AllowedHosts = append(options.AllowedHosts, host)
+		}
 	}
 
 	// Build the server before printing anything about the workspaces: it
@@ -51,6 +58,9 @@ func main() {
 	}
 	if options.Restrict {
 		fmt.Println("restrict = on: only the databases and namespaces listed above are served")
+	}
+	if len(options.AllowedHosts) > 0 {
+		fmt.Println("allowed hosts = ", strings.Join(options.AllowedHosts, ", "))
 	}
 
 	server.Start()

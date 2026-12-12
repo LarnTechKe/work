@@ -42,6 +42,15 @@ type Options struct {
 	// Without it a workspace reaches every database and namespace on its
 	// endpoint.
 	Restrict bool
+
+	// AllowedHosts, when not empty, lists the host names the server answers
+	// to. A request whose Host header (or X-Forwarded-Host, when a proxy
+	// adds one) names anything else is refused. An entry is "host" for any
+	// port or "host:port" for one. It protects a dashboard that browsers
+	// can reach without authentication, such as one on localhost, from DNS
+	// rebinding: a hostile page that points its own name at the
+	// dashboard's address still sends its own name as Host.
+	AllowedHosts []string
 }
 
 // Selector header and query parameter names. Headers are what the bundled UI
@@ -92,7 +101,7 @@ func NewServerWithOptions(workspaces []Workspace, hostPort string, options Optio
 	}
 
 	mux := http.NewServeMux()
-	handler := securityHeaders(guardWrites(mux))
+	handler := securityHeaders(allowHosts(options.AllowedHosts, guardWrites(mux)))
 	server := &Server{
 		registry: registry,
 		hostPort: hostPort,
@@ -151,6 +160,12 @@ func NewServerWithOptions(workspaces []Workspace, hostPort string, options Optio
 	// Enqueue from UI
 	mux.HandleFunc("POST /api/enqueue", server.scoped((*view).enqueueJob))
 
+	// Anything else under /api/ is a mistake in the caller, and should not be
+	// answered with the page the way an unknown UI route is.
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		mux.HandleFunc(method+" /api/", apiNotFound)
+	}
+
 	// Serve SPA from embedded assets
 	mux.HandleFunc("GET /", server.serveAssets)
 
@@ -167,6 +182,12 @@ func (s *Server) scoped(handler func(*view, http.ResponseWriter, *http.Request))
 			return
 		}
 		defer s.registry.release(v)
+
+		if err := v.entry.enter(r.Context()); err != nil {
+			renderError(w, err)
+			return
+		}
+		defer v.entry.leave()
 		// Echo the context back so a client can tell which data it is looking
 		// at, even when it fell back to a default.
 		w.Header().Set(headerView, v.String())
@@ -240,6 +261,10 @@ func (s *Server) Stop() {
 // ServeHTTP implements the http.Handler interface for testing.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
+}
+
+func apiNotFound(w http.ResponseWriter, r *http.Request) {
+	renderStatus(w, http.StatusNotFound, fmt.Errorf("there is no API endpoint %s %s", r.Method, r.URL.Path))
 }
 
 func (s *Server) serveAssets(w http.ResponseWriter, r *http.Request) {
@@ -337,6 +362,12 @@ func (s *Server) workspaceDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.registry.releasePool(entry)
 
+	if err := entry.enter(r.Context()); err != nil {
+		renderError(w, err)
+		return
+	}
+	defer entry.leave()
+
 	databases, err := listDatabases(entry.pool)
 	if err != nil {
 		renderError(w, err)
@@ -402,6 +433,12 @@ func (s *Server) workspaceNamespaces(w http.ResponseWriter, r *http.Request) {
 		render(w, slices.Compact(namespaces), nil)
 		return
 	}
+
+	if err := entry.enter(r.Context()); err != nil {
+		renderError(w, err)
+		return
+	}
+	defer entry.leave()
 
 	namespaces, err := listNamespaces(entry.pool)
 	if err != nil {
@@ -812,6 +849,13 @@ func renderError(w http.ResponseWriter, err error) {
 	var unavailable *errRedisUnavailable
 	if errors.As(err, &unavailable) {
 		renderStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	// The pool had no connection to give. redigo's own wording means
+	// nothing to someone looking at the dashboard.
+	if errors.Is(err, errPoolBusy) || errors.Is(err, redis.ErrPoolExhausted) || err.Error() == redis.ErrPoolExhausted.Error() {
+		w.Header().Set("Retry-After", "2")
+		renderStatus(w, http.StatusServiceUnavailable, errPoolBusy)
 		return
 	}
 	renderStatus(w, 500, err)

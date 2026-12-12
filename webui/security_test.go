@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gomodule/redigo/redis"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,6 +99,16 @@ func TestWriteGuardRejectsForgeableRequests(t *testing.T) {
 			want:    "Origin",
 		},
 		{
+			name: "origin that is not a web page", method: "POST", path: "/api/delete_all_dead_jobs",
+			headers: map[string]string{headerWorkspace: "prod", "Origin": "chrome-extension://example.com"},
+			want:    "Origin",
+		},
+		{
+			name: "origin with a file transfer scheme", method: "POST", path: "/api/delete_all_dead_jobs",
+			headers: map[string]string{headerWorkspace: "prod", "Origin": "ftp://example.com"},
+			want:    "Origin",
+		},
+		{
 			name: "delete", method: "DELETE", path: "/api/periodic_schedules/nightly",
 			want: "X-Work-Workspace",
 		},
@@ -131,6 +144,7 @@ func TestWriteGuardAcceptsTheUI(t *testing.T) {
 		"browser, same origin":               {"Sec-Fetch-Site": "same-origin", "Origin": "http://example.com"},
 		"browser, origin host in other case": {"Origin": "http://EXAMPLE.com"},
 		"typed into the address bar":         {"Sec-Fetch-Site": "none"},
+		"https page, TLS ended at a proxy":   {"Sec-Fetch-Site": "same-origin", "Origin": "https://example.com"},
 		"behind a proxy that rewrote Host":   {"Origin": "https://jobs.example.org", "X-Forwarded-Host": "jobs.example.org"},
 	}
 	for name, headers := range cases {
@@ -590,4 +604,264 @@ func TestViewCacheIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, last, again, "a recently used view is still cached")
 	assert.Len(t, r.pools, 1, "namespaces in one database share its pool")
+}
+
+// --- Pool starvation ---
+
+// together runs n requests at once and fails the test if they have not all
+// answered within the limit. It returns how many got each status.
+func together(t *testing.T, s *Server, n int, limit time.Duration, path string) map[int]int {
+	t.Helper()
+	codes := make(chan int, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			codes <- serve(s, httptest.NewRequest("GET", path, nil)).Code
+		}()
+	}
+
+	counts := map[int]int{}
+	deadline := time.After(limit)
+	for i := 0; i < n; i++ {
+		select {
+		case code := <-codes:
+			counts[code]++
+		case <-deadline:
+			t.Fatalf("%d of %d requests to %s were still waiting after %s", n-i, n, path, limit)
+		}
+	}
+	return counts
+}
+
+// The client takes a second connection while holding one when it lists busy
+// workers. Requests doing that at once used to hold every connection of a
+// small pool while each waited for another, for good.
+func TestConcurrentDashboardRequestsFinish(t *testing.T) {
+	cleanKeyspace(schedNS, newTestPool(":6379"))
+
+	own, err := NewServerWithWorkspaces([]Workspace{{Name: "default", Addr: ":6379", Namespace: schedNS}}, ":6666")
+	require.NoError(t, err)
+	// A supplied pool of three that waits, as the dashboard's own once was.
+	supplied := NewServer(schedNS, newTestPool(":6379"), ":6666")
+
+	for name, s := range map[string]*Server{"own pool": own, "supplied pool": supplied} {
+		t.Run(name, func(t *testing.T) {
+			for round := 0; round < 3; round++ {
+				counts := together(t, s, 40, 20*time.Second, "/api/dashboard")
+				assert.Equal(t, map[int]int{200: 40}, counts)
+				counts = together(t, s, 40, 20*time.Second, "/api/busy_workers")
+				assert.Equal(t, 40, counts[200]+counts[503], "%v", counts)
+			}
+			recorder := serve(s, httptest.NewRequest("GET", "/api/queues", nil))
+			assert.Equal(t, 200, recorder.Code, recorder.Body.String())
+		})
+	}
+}
+
+// With every connection of a pool held elsewhere, requests are refused at
+// once rather than left waiting, and work again when connections come back.
+func TestStarvedPoolFailsFastAndRecovers(t *testing.T) {
+	s, err := NewServerWithWorkspaces([]Workspace{{Name: "default", Addr: ":6379", Namespace: schedNS}}, ":6666")
+	require.NoError(t, err)
+
+	v, err := s.registry.resolve("default", -1, "")
+	require.NoError(t, err)
+	defer s.registry.release(v)
+	require.Equal(t, defaultMaxActive, v.pool.MaxActive)
+
+	held := make([]redis.Conn, 0, defaultMaxActive)
+	for i := 0; i < defaultMaxActive; i++ {
+		conn := v.pool.Get()
+		_, err := conn.Do("PING")
+		require.NoError(t, err)
+		held = append(held, conn)
+	}
+
+	counts := together(t, s, defaultMaxActive+5, 5*time.Second, "/api/queues")
+	assert.Equal(t, map[int]int{http.StatusServiceUnavailable: defaultMaxActive + 5}, counts)
+
+	recorder := serve(s, httptest.NewRequest("GET", "/api/redis_info", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.Contains(t, errorOf(t, recorder), "too many requests in progress")
+	assert.NotEmpty(t, recorder.Header().Get("Retry-After"))
+
+	for _, conn := range held {
+		conn.Close()
+	}
+	counts = together(t, s, defaultMaxActive+5, 10*time.Second, "/api/queues")
+	assert.Equal(t, map[int]int{200: defaultMaxActive + 5}, counts)
+}
+
+// Requests beyond what a pool admits wait their turn, but not for ever.
+func TestBusyPoolQueuesThenGivesUp(t *testing.T) {
+	defer func(d time.Duration) { poolWaitTimeout = d }(poolWaitTimeout)
+	poolWaitTimeout = 150 * time.Millisecond
+
+	s, err := NewServerWithWorkspaces(testWorkspaces(), ":6666")
+	require.NoError(t, err)
+	v, err := s.registry.resolve("prod", -1, "")
+	require.NoError(t, err)
+	defer s.registry.release(v)
+
+	// Occupy every place, as requests stuck in Redis would.
+	require.Equal(t, defaultMaxActive/2, cap(v.entry.slots))
+	for i := 0; i < cap(v.entry.slots); i++ {
+		require.NoError(t, v.entry.enter(context.Background()))
+	}
+
+	// cron_preview is scoped to the workspace but never talks to Redis.
+	const path = "/api/cron_preview?spec=@hourly"
+	started := time.Now()
+	counts := together(t, s, 20, 5*time.Second, path)
+	assert.Equal(t, map[int]int{http.StatusServiceUnavailable: 20}, counts)
+	assert.GreaterOrEqual(t, time.Since(started), poolWaitTimeout, "requests should queue before giving up")
+
+	// A request the client has given up on stops waiting at once.
+	poolWaitTimeout = time.Minute
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, v.entry.enter(ctx), errPoolBusy)
+
+	// One place freed lets a waiting request through.
+	done := make(chan int, 1)
+	go func() { done <- serve(s, httptest.NewRequest("GET", path, nil)).Code }()
+	time.Sleep(50 * time.Millisecond)
+	v.entry.leave()
+	select {
+	case code := <-done:
+		assert.Equal(t, 200, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a queued request was not admitted when a place came free")
+	}
+
+	// Another workspace is unaffected throughout.
+	assert.Equal(t, 200, serve(s, httptest.NewRequest("GET", path+"&workspace=staging", nil)).Code)
+}
+
+// --- Allowed hosts ---
+
+func TestAllowedHosts(t *testing.T) {
+	s, err := NewServerWithOptions(testWorkspaces(), ":6666", Options{
+		AllowedHosts: []string{"localhost", "Dash.Example.org:8443", "::1"},
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		host      string
+		forwarded string
+		want      int
+	}{
+		{"localhost", "", 200},
+		{"localhost:5040", "", 200},
+		{"LOCALHOST:5040", "", 200},
+		{"dash.example.org:8443", "", 200},
+		{"[::1]:5040", "", 200},
+		// A proxy that rewrote Host: both names have to be listed.
+		{"localhost:5040", "dash.example.org:8443", 200},
+
+		// What a rebinding page sends: its own name, resolving here.
+		{"evil.example:5040", "", 403},
+		{"evil.example", "localhost", 403},
+		{"localhost:5040", "evil.example", 403},
+		{"localhost:5040", "localhost, evil.example", 403},
+		{"dash.example.org", "", 403}, // listed for another port only
+		{"dash.example.org:80", "", 403},
+		{"127.0.0.1:5040", "", 403}, // not listed
+		{"localhost.evil.example", "", 403},
+		{"", "", 403},
+	}
+	for _, tc := range cases {
+		for _, target := range []struct{ method, path string }{
+			{"GET", "/"},
+			{"GET", "/assets/missing.js"},
+			{"GET", "/api/contexts"},
+			{"POST", "/api/cron_preview"}, // refused before the write guard or the mux see it
+		} {
+			r := httptest.NewRequest(target.method, target.path, nil)
+			r.Host = tc.host
+			if tc.forwarded != "" {
+				r.Header.Set("X-Forwarded-Host", tc.forwarded)
+			}
+			recorder := serve(s, r)
+			if tc.want == 403 {
+				assert.Equal(t, 403, recorder.Code, "%s %s host=%q forwarded=%q", target.method, target.path, tc.host, tc.forwarded)
+				assert.Contains(t, errorOf(t, recorder), "allowed_hosts")
+				assert.Equal(t, "DENY", recorder.Header().Get("X-Frame-Options"))
+			} else if target.method == "GET" {
+				assert.Equal(t, 200, recorder.Code, "%s host=%q forwarded=%q", target.path, tc.host, tc.forwarded)
+			} else {
+				assert.NotContains(t, recorder.Body.String(), "allowed_hosts")
+			}
+		}
+	}
+
+	// Unset, as before: any host is answered.
+	open, err := NewServerWithWorkspaces(testWorkspaces(), ":6666")
+	require.NoError(t, err)
+	r := httptest.NewRequest("GET", "/api/contexts", nil)
+	r.Host = "evil.example:5040"
+	assert.Equal(t, 200, serve(open, r).Code)
+}
+
+// --- Unknown API paths ---
+
+func TestUnknownAPIPathIsJSONNotFound(t *testing.T) {
+	s, err := NewServerWithWorkspaces(testWorkspaces(), ":6666")
+	require.NoError(t, err)
+
+	for _, target := range []struct{ method, path string }{
+		{"GET", "/api/nope"},
+		{"GET", "/api/"},
+		{"HEAD", "/api/nope"},
+		{"GET", "/api/queues/extra"},
+		{"GET", "/api/contexts/prod"},
+		{"GET", "/api/enqueue"}, // exists, but not for GET
+		{"POST", "/api/nope"},
+		{"POST", "/api/queues"},
+		{"DELETE", "/api/periodic_schedules"},
+		{"PUT", "/api/enqueue"},
+		{"PATCH", "/api/nope/deeper/still"},
+	} {
+		r := uiRequest(target.method, target.path, nil)
+		r.Header.Set(headerWorkspace, "prod")
+		recorder := serve(s, r)
+		assert.Equal(t, 404, recorder.Code, "%s %s", target.method, target.path)
+		assert.Contains(t, recorder.Header().Get("Content-Type"), "application/json", "%s %s", target.method, target.path)
+		if target.method != "HEAD" {
+			assert.Contains(t, errorOf(t, recorder), "no API endpoint")
+		}
+	}
+
+	// UI routes still get the page, and real endpoints their handlers.
+	for _, path := range []string{"/", "/queues", "/schedules", "/apiary"} {
+		recorder := serve(s, httptest.NewRequest("GET", path, nil))
+		assert.Equal(t, 200, recorder.Code, path)
+		assert.Contains(t, recorder.Header().Get("Content-Type"), "text/html", path)
+	}
+	for _, path := range []string{"/api/contexts", "/api/cron_preview?spec=@hourly", "/api/contexts/prod/namespaces?db=-1"} {
+		recorder := serve(s, httptest.NewRequest("GET", path, nil))
+		assert.NotEqual(t, 404, recorder.Code, path)
+	}
+}
+
+// The routes whose last segment is a job ID, which may contain slashes, must
+// still win over the catch-all.
+func TestJobIDRoutesStillMatch(t *testing.T) {
+	pool := newTestPool(":6379")
+	cleanKeyspace(schedNS, pool)
+	s := NewServer(schedNS, pool, ":6666")
+
+	for _, path := range []string{
+		"/api/delete_dead_job/1785479403/periodic:pos:payouts:*/5%20*%20*%20*%20*:1785479400",
+		"/api/retry_dead_job/1785479403/a/b/c",
+		"/api/delete_scheduled_job/1785479403/a%2Fb",
+		"/api/delete_retry_job/1785479403/plain",
+	} {
+		code, _, raw := call(s, "POST", path, nil)
+		assert.NotEqual(t, 404, code, "%s: %s", path, raw)
+		assert.NotContains(t, string(raw), "no API endpoint", path)
+	}
+
+	code, body, _ := call(s, "GET", "/api/history_jobs/some-id", nil)
+	assert.Equal(t, 404, code)
+	assert.Equal(t, "job not found", body["error"])
 }

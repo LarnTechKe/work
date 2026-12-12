@@ -7,6 +7,15 @@
 # (db, namespace) pairs listed here.
 #
 # restrict: true
+#
+# ALLOWED HOSTS: list the names the dashboard is reached by to have requests
+# for any other Host refused. This stops a hostile web page that points its own
+# domain at this server (DNS rebinding), which matters when the dashboard is
+# reachable without signing in, as on localhost.
+#
+# The probes in deployment.yaml then need a listed name as their Host header.
+#
+# allowed_hosts: [localhost, jobs.example.org]
 workspaces:
   - name: app-prod
     redis: ${REDIS_URL}

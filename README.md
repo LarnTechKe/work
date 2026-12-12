@@ -278,6 +278,7 @@ go run ./cmd/workwebui -redis "redis://:password@host:6379" -ns "my_namespace" -
 | `-database` | `0` | Redis DB the UI opens on; `0` defers to a database named in the URL path (`redis://host:6379/1`) |
 | `-ns` | `work` | Redis namespace the UI opens on |
 | `-listen` | `:5040` | HTTP listen address |
+| `-allowed-hosts` | any | Comma-separated host names the server answers to; see [Limiting the host names the server answers to](#limiting-the-host-names-the-server-answers-to) |
 | `-restrict` | off | Serve only the database and namespace given here (or declared in the config file); see [Restricting what a login can reach](#restricting-what-a-login-can-reach) |
 
 Navigate to `http://localhost:5040/`.
@@ -374,6 +375,29 @@ namespace pickers list only the declared ones. To expose one more namespace,
 add a workspace entry for it. With the single-workspace flags, `-restrict`
 pins the server to `-database` and `-ns`.
 
+#### Limiting the host names the server answers to
+
+A dashboard that a browser can reach without signing in — one published on
+`localhost`, say — can be attacked through DNS rebinding: a hostile page points
+its own domain at `127.0.0.1` and then talks to the dashboard as if it were the
+same site. Such a page still sends its own domain as the `Host` header, so
+listing the names the dashboard is really reached by shuts it out:
+
+```yaml
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+  - jobs.example.org
+```
+
+or `-allowed-hosts localhost,127.0.0.1`. An entry is a host name for any port,
+or `host:port` for one. When the list is set, every request whose `Host` is not
+on it gets `403`, on every route. If a reverse proxy adds `X-Forwarded-Host`,
+that name must be listed as well as the `Host` the proxy sends. Health checks
+are requests too: a Kubernetes probe addresses the pod by IP unless given a
+`Host` header (`httpGet.httpHeaders`). Unset, the default, any host is
+answered.
+
 Whether or not `restrict` is on, a namespace chosen by a request must be at
 most 128 printable ASCII characters with no spaces and none of `* ? [ ] \`, and
 a database index must be between 0 and 1023. The `namespace` and `db` written
@@ -403,9 +427,10 @@ them:
   limited to 1 MiB.
 - A browser request must come from the dashboard's own origin: it is refused
   when `Sec-Fetch-Site` is anything but `same-origin` or `none`, or when
-  `Origin` names a different host than the request's `Host`.
+  `Origin` is not an `http(s)` origin on the request's `Host`.
 
 A request that breaks one of these gets `403` and a JSON `error` saying which.
+A path under `/api/` that is not an endpoint gets a JSON `404`.
 The bundled UI already satisfies all of them; scripts need the two headers:
 
 ```bash
@@ -441,6 +466,12 @@ database picker accordingly.
 The server sets `X-Content-Type-Options`, `X-Frame-Options: DENY`,
 `Referrer-Policy` and a `Content-Security-Policy` that only allows its own
 scripts, styles and fonts, so the dashboard cannot be framed by another site.
+
+Each Redis pool holds up to `max_active` connections (default 10) and admits
+half that many requests at a time. A request that cannot get a place within 10
+seconds, or finds the pool exhausted, is answered `503` with `Retry-After`
+rather than left waiting. Connections time out after 30 seconds without a
+reply.
 
 #### Linking to a context
 
