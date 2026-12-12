@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,6 +34,15 @@ func startHandlingPool(t *testing.T, pool *redis.Pool, ran chan<- map[string]int
 	return wp
 }
 
+// uiRequest builds a request the way the bundled UI sends one: always with a
+// JSON content type and the workspace it is working in.
+func uiRequest(method, path string, body io.Reader) *http.Request {
+	request, _ := http.NewRequest(method, path, body)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(headerWorkspace, "default")
+	return request
+}
+
 func call(s *Server, method, path string, body interface{}) (int, map[string]interface{}, []byte) {
 	var reader *bytes.Reader
 	if body != nil {
@@ -42,7 +52,7 @@ func call(s *Server, method, path string, body interface{}) (int, map[string]int
 		reader = bytes.NewReader(nil)
 	}
 	recorder := httptest.NewRecorder()
-	request, _ := http.NewRequest(method, path, reader)
+	request := uiRequest(method, path, reader)
 	s.ServeHTTP(recorder, request)
 	var decoded map[string]interface{}
 	json.Unmarshal(recorder.Body.Bytes(), &decoded)

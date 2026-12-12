@@ -310,12 +310,12 @@ func TestWebUIDeadJobs(t *testing.T) {
 
 	// Ok, now let's retry one and delete one.
 	recorder = httptest.NewRecorder()
-	request, _ = http.NewRequest("POST", fmt.Sprintf("/api/delete_dead_job/%d/%s", diedAt0, id0), nil)
+	request = uiRequest("POST", fmt.Sprintf("/api/delete_dead_job/%d/%s", diedAt0, id0), nil)
 	s.ServeHTTP(recorder, request)
 	assert.Equal(t, 200, recorder.Code)
 
 	recorder = httptest.NewRecorder()
-	request, _ = http.NewRequest("POST", fmt.Sprintf("/api/retry_dead_job/%d/%s", diedAt1, id1), nil)
+	request = uiRequest("POST", fmt.Sprintf("/api/retry_dead_job/%d/%s", diedAt1, id1), nil)
 	s.ServeHTTP(recorder, request)
 	assert.Equal(t, 200, recorder.Code)
 
@@ -386,7 +386,7 @@ func TestWebUIDeadJobsDeleteRetryAll(t *testing.T) {
 
 	// Ok, now let's retry all
 	recorder = httptest.NewRecorder()
-	request, _ = http.NewRequest("POST", "/api/retry_all_dead_jobs", nil)
+	request = uiRequest("POST", "/api/retry_all_dead_jobs", nil)
 	s.ServeHTTP(recorder, request)
 	assert.Equal(t, 200, recorder.Code)
 
@@ -432,7 +432,7 @@ func TestWebUIDeadJobsDeleteRetryAll(t *testing.T) {
 
 	// Now delete them:
 	recorder = httptest.NewRecorder()
-	request, _ = http.NewRequest("POST", "/api/delete_all_dead_jobs", nil)
+	request = uiRequest("POST", "/api/delete_all_dead_jobs", nil)
 	s.ServeHTTP(recorder, request)
 	assert.Equal(t, 200, recorder.Code)
 

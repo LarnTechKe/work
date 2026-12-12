@@ -16,6 +16,13 @@
 # Writing a password inline still works for local development, but keep such a
 # file out of version control and `chmod 600` it — workwebui warns on startup
 # if it is readable by other users. Write a literal dollar sign as "$$".
+#
+# RESTRICT: by default every database and namespace on an endpoint is
+# reachable, whatever is listed here. Uncomment the next line to serve only
+# the (db, namespace) pairs declared below for each endpoint; anything else is
+# refused and left out of the pickers.
+#
+# restrict: true
 workspaces:
   - name: production
     redis: ${REDIS_PROD_URL}

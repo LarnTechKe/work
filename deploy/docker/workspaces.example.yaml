@@ -4,6 +4,12 @@
 #
 # Several entries may share one Redis endpoint, which gives each namespace a
 # friendly name. Credentials come from .env as ${VAR} references.
+#
+# As it stands, anyone who can open the dashboard reaches every database and
+# namespace on these endpoints. Uncomment the next line to serve only the
+# (db, namespace) pairs listed here.
+#
+# restrict: true
 workspaces:
   - name: app-prod
     redis: ${REDIS_URL}

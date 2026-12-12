@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -21,19 +22,31 @@ import (
 //
 // A server is configured with one or more workspaces. Every API request
 // resolves to a (workspace, database, namespace) triple — taken from the
-// X-Work-Workspace / X-Work-DB / X-Work-Namespace headers, or the equivalent
-// workspace / db / ns query parameters — so the UI can switch context without
-// restarting the server.
+// X-Work-Workspace / X-Work-DB / X-Work-Namespace headers, or on read requests
+// the equivalent workspace / db / ns query parameters — so the UI can switch
+// context without restarting the server.
 type Server struct {
 	registry *registry
 	hostPort string
 	server   *http.Server
 	wg       sync.WaitGroup
 	mux      *http.ServeMux
+	handler  http.Handler
+}
+
+// Options adjusts a server beyond its list of workspaces.
+type Options struct {
+	// Restrict limits every workspace to the (database, namespace) pairs
+	// that the workspaces sharing its Redis endpoint declare. Selecting any
+	// other pair is refused, and discovery lists only the declared ones.
+	// Without it a workspace reaches every database and namespace on its
+	// endpoint.
+	Restrict bool
 }
 
 // Selector header and query parameter names. Headers are what the bundled UI
-// sends; the query parameters exist so an API URL can be shared or curl'd.
+// sends; the query parameters exist so an API URL can be shared or curl'd, and
+// are honoured on read requests only.
 const (
 	headerWorkspace = "X-Work-Workspace"
 	headerDB        = "X-Work-DB"
@@ -68,17 +81,32 @@ func NewServer(namespace string, pool *redis.Pool, hostPort string) *Server {
 // NewServerWithWorkspaces creates a server that can browse every workspace
 // given. The first workspace is the one the UI opens on.
 func NewServerWithWorkspaces(workspaces []Workspace, hostPort string) (*Server, error) {
-	registry, err := newRegistry(workspaces)
+	return NewServerWithOptions(workspaces, hostPort, Options{})
+}
+
+// NewServerWithOptions is NewServerWithWorkspaces with further settings.
+func NewServerWithOptions(workspaces []Workspace, hostPort string, options Options) (*Server, error) {
+	registry, err := newRegistry(workspaces, options.Restrict)
 	if err != nil {
 		return nil, err
 	}
 
 	mux := http.NewServeMux()
+	handler := securityHeaders(guardWrites(mux))
 	server := &Server{
 		registry: registry,
 		hostPort: hostPort,
-		server:   &http.Server{Addr: hostPort, Handler: mux},
-		mux:      mux,
+		server: &http.Server{
+			Addr:              hostPort,
+			Handler:           handler,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
+			WriteTimeout:      writeTimeout,
+			IdleTimeout:       idleTimeout,
+			MaxHeaderBytes:    maxHeaderBytes,
+		},
+		mux:     mux,
+		handler: handler,
 	}
 
 	// Context selection and discovery
@@ -135,9 +163,10 @@ func (s *Server) scoped(handler func(*view, http.ResponseWriter, *http.Request))
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.resolve(r)
 		if err != nil {
-			renderBadRequest(w, err)
+			renderSelectorError(w, err)
 			return
 		}
+		defer s.registry.release(v)
 		// Echo the context back so a client can tell which data it is looking
 		// at, even when it fell back to a default.
 		w.Header().Set(headerView, v.String())
@@ -146,16 +175,14 @@ func (s *Server) scoped(handler func(*view, http.ResponseWriter, *http.Request))
 }
 
 // resolve reads the context selector off a request. Anything the caller leaves
-// out falls back to the selected workspace's own defaults.
+// out falls back to the selected workspace's own defaults. The view must be
+// handed back with registry.release.
 func (s *Server) resolve(r *http.Request) (*view, error) {
 	db := -1
 	if raw := selector(r, headerDB, paramDB); raw != "" {
-		parsed, err := strconv.Atoi(raw)
+		parsed, err := parseDB(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid database %q", raw)
-		}
-		if parsed < 0 {
-			return nil, fmt.Errorf("invalid database %d", parsed)
+			return nil, err
 		}
 		db = parsed
 	}
@@ -167,11 +194,30 @@ func (s *Server) resolve(r *http.Request) (*view, error) {
 	)
 }
 
+// selector reads one part of the context from its header or, on a read
+// request, from the query string. A request that changes something must use
+// the headers: a link or a form on another site can set a query string but
+// not a custom header.
 func selector(r *http.Request, header, param string) string {
 	if value := r.Header.Get(header); value != "" {
 		return value
 	}
+	if !isReadMethod(r.Method) {
+		return ""
+	}
 	return r.URL.Query().Get(param)
+}
+
+// parseDB reads a database index a caller supplied.
+func parseDB(raw string) (int, error) {
+	db, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid database %q", raw)
+	}
+	if db < 0 || db > maxDBIndex {
+		return 0, fmt.Errorf("invalid database %d", db)
+	}
+	return db, nil
 }
 
 // Start starts the server listening for requests on the hostPort specified in NewServer.
@@ -193,7 +239,7 @@ func (s *Server) Stop() {
 
 // ServeHTTP implements the http.Handler interface for testing.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 func (s *Server) serveAssets(w http.ResponseWriter, r *http.Request) {
@@ -284,14 +330,43 @@ func (s *Server) workspaceDatabases(w http.ResponseWriter, r *http.Request) {
 
 	// INFO reports every database regardless of which one the connection
 	// selected, so the workspace's default pool is enough.
-	pool, err := s.registry.pool(ws, ws.DB)
+	entry, err := s.registry.acquirePool(ws, ws.DB)
+	if err != nil {
+		renderError(w, err)
+		return
+	}
+	defer s.registry.releasePool(entry)
+
+	databases, err := listDatabases(entry.pool)
 	if err != nil {
 		renderError(w, err)
 		return
 	}
 
-	databases, err := listDatabases(pool)
-	render(w, databases, err)
+	if s.registry.allowed != nil {
+		databases = onlyDatabases(databases, s.registry.allowedDatabases(ws))
+	}
+	render(w, databases, nil)
+}
+
+// onlyDatabases keeps the allowed databases, adding any the server did not
+// report so each stays selectable.
+func onlyDatabases(databases []databaseInfo, allowed map[int]bool) []databaseInfo {
+	kept := make([]databaseInfo, 0, len(allowed))
+	seen := make(map[int]bool, len(allowed))
+	for _, db := range databases {
+		if allowed[db.DB] {
+			kept = append(kept, db)
+			seen[db.DB] = true
+		}
+	}
+	for db := range allowed {
+		if !seen[db] {
+			kept = append(kept, databaseInfo{DB: db})
+		}
+	}
+	slices.SortFunc(kept, func(a, b databaseInfo) int { return a.DB - b.DB })
+	return kept
 }
 
 // workspaceNamespaces discovers the work namespaces inside one database of a
@@ -305,24 +380,36 @@ func (s *Server) workspaceNamespaces(w http.ResponseWriter, r *http.Request) {
 
 	db := ws.DB
 	if raw := r.URL.Query().Get(paramDB); raw != "" {
-		db, err = strconv.Atoi(raw)
+		db, err = parseDB(raw)
 		if err != nil {
-			renderBadRequest(w, fmt.Errorf("invalid database %q", raw))
+			renderBadRequest(w, err)
 			return
 		}
 	}
 
-	pool, err := s.registry.pool(ws, db)
+	entry, err := s.registry.acquirePool(ws, db)
 	if err != nil {
-		renderBadRequest(w, err)
+		renderSelectorError(w, err)
+		return
+	}
+	defer s.registry.releasePool(entry)
+
+	// A restricted server offers what the configuration declares and nothing
+	// it might find beyond that.
+	if s.registry.allowed != nil {
+		namespaces := s.registry.allowedNamespaces(ws, db)
+		slices.Sort(namespaces)
+		render(w, slices.Compact(namespaces), nil)
 		return
 	}
 
-	namespaces, err := listNamespaces(pool)
+	namespaces, err := listNamespaces(entry.pool)
 	if err != nil {
 		renderError(w, err)
 		return
 	}
+	// Leave out namespaces that could not be selected anyway.
+	namespaces = slices.DeleteFunc(namespaces, func(ns string) bool { return !validNamespace(ns) })
 	// Keep the configured namespace selectable even before anything has been
 	// written under it.
 	if db == ws.DB && ws.Namespace != "" && !slices.Contains(namespaces, ws.Namespace) {
@@ -639,8 +726,7 @@ func (v *view) redisInfo(w http.ResponseWriter, r *http.Request) {
 
 func (v *view) enqueueJob(w http.ResponseWriter, r *http.Request) {
 	var req enqueueRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		renderBadRequest(w, fmt.Errorf("the request is not valid JSON: %v", err))
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -711,7 +797,23 @@ func renderBadRequest(w http.ResponseWriter, err error) {
 	renderStatus(w, 400, err)
 }
 
+// renderSelectorError reports a context that could not be selected: refused
+// by the configuration, or simply wrong.
+func renderSelectorError(w http.ResponseWriter, err error) {
+	var forbidden *forbiddenError
+	if errors.As(err, &forbidden) {
+		renderStatus(w, http.StatusForbidden, err)
+		return
+	}
+	renderBadRequest(w, err)
+}
+
 func renderError(w http.ResponseWriter, err error) {
+	var unavailable *errRedisUnavailable
+	if errors.As(err, &unavailable) {
+		renderStatus(w, http.StatusBadGateway, err)
+		return
+	}
 	renderStatus(w, 500, err)
 }
 

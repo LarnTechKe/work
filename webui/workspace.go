@@ -1,8 +1,12 @@
 package webui
 
 import (
+	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +79,53 @@ type viewKey struct {
 	namespace string
 }
 
+// Cache bounds. A request may name any database and namespace, so neither
+// cache can be allowed to grow with what callers ask for.
+const (
+	// maxExtraPools bounds the pools for databases other than each
+	// workspace's own, which is always kept.
+	maxExtraPools = 16
+	// maxViews bounds the cached clients across all workspaces.
+	maxViews = 256
+)
+
+// Limits on what a request may select, whatever the configuration.
+const (
+	maxNamespaceLength = 128
+	maxDBIndex         = 1023
+)
+
+// forbiddenError marks a selection the configuration does not allow, as
+// opposed to one that is malformed.
+type forbiddenError struct{ msg string }
+
+func (e *forbiddenError) Error() string { return e.msg }
+
+// errRedisUnavailable is what API clients are told when a workspace's Redis
+// cannot be dialed. The cause is logged, with credentials removed, instead of
+// being returned: dial and URL errors can quote the address they failed on.
+type errRedisUnavailable struct{ workspace string }
+
+func (e *errRedisUnavailable) Error() string {
+	return fmt.Sprintf("cannot reach Redis for workspace %q; see the server log for the cause", e.workspace)
+}
+
+// poolEntry is a cached connection pool. It is closed once it has been evicted
+// and the last request using it has finished, so eviction never cuts off a
+// request in flight.
+type poolEntry struct {
+	key  poolKey
+	pool *redis.Pool
+	// keep is set for a workspace's own database, which is never evicted.
+	keep bool
+	// external is set for a pool supplied by the embedding program, which
+	// stays theirs to close.
+	external bool
+	refs     int
+	evicted  bool
+	used     uint64
+}
+
 // view is the resolved (workspace, database, namespace) triple that a single
 // request reads and writes through.
 type view struct {
@@ -85,33 +136,51 @@ type view struct {
 	pool     *redis.Pool
 	client   *work.Client
 	enqueuer *work.Enqueuer
+
+	entry *poolEntry
+	used  uint64
 }
 
 func (v *view) String() string {
 	return fmt.Sprintf("%s/%d/%s", v.Workspace, v.DB, v.Namespace)
 }
 
+// scope is one (database, namespace) pair a restricted server allows.
+type scope struct {
+	db        int
+	namespace string
+}
+
 // registry owns the configured workspaces and lazily builds one connection
 // pool per (workspace, database) and one client per (workspace, database,
-// namespace). Both are cached for the life of the server: a UI that switches
-// context repeatedly reuses connections instead of reopening them.
+// namespace). Both are cached, up to a bound, so a UI that switches context
+// repeatedly reuses connections instead of reopening them.
 type registry struct {
 	mu     sync.Mutex
 	order  []string
 	byName map[string]*Workspace
-	pools  map[poolKey]*redis.Pool
+	pools  map[poolKey]*poolEntry
 	views  map[viewKey]*view
+	clock  uint64
+
+	// allowed is nil unless the server is restricted. It then lists, per
+	// workspace, the scopes declared by every workspace on the same endpoint.
+	allowed map[string][]scope
+
+	// lastDialLog throttles the dial failure log, per workspace.
+	lastDialLog map[string]time.Time
 }
 
-func newRegistry(workspaces []Workspace) (*registry, error) {
+func newRegistry(workspaces []Workspace, restrict bool) (*registry, error) {
 	if len(workspaces) == 0 {
 		return nil, fmt.Errorf("webui: at least one workspace is required")
 	}
 
 	r := &registry{
-		byName: make(map[string]*Workspace, len(workspaces)),
-		pools:  make(map[poolKey]*redis.Pool),
-		views:  make(map[viewKey]*view),
+		byName:      make(map[string]*Workspace, len(workspaces)),
+		pools:       make(map[poolKey]*poolEntry),
+		views:       make(map[viewKey]*view),
+		lastDialLog: make(map[string]time.Time),
 	}
 
 	for i := range workspaces {
@@ -128,6 +197,9 @@ func newRegistry(workspaces []Workspace) (*registry, error) {
 		if ws.DB < 0 {
 			return nil, fmt.Errorf("webui: workspace %q has a negative database index", ws.Name)
 		}
+		if err := validateAddr(ws.Addr); err != nil {
+			return nil, fmt.Errorf("webui: workspace %q: %w", ws.Name, err)
+		}
 		ws.DB = ws.DefaultDB()
 		if ws.MaxIdle <= 0 {
 			ws.MaxIdle = defaultMaxIdle
@@ -137,9 +209,74 @@ func newRegistry(workspaces []Workspace) (*registry, error) {
 		}
 		r.order = append(r.order, ws.Name)
 		r.byName[ws.Name] = &ws
+
+		if ws.Pool != nil {
+			key := poolKey{workspace: ws.Name, db: ws.DB}
+			r.pools[key] = &poolEntry{key: key, pool: ws.Pool, keep: true, external: true}
+		}
+	}
+
+	if restrict {
+		r.allowed = make(map[string][]scope, len(r.order))
+		byEndpoint := make(map[string][]scope)
+		for _, name := range r.order {
+			ws := r.byName[name]
+			ep := endpointKey(ws)
+			byEndpoint[ep] = append(byEndpoint[ep], scope{db: ws.DB, namespace: ws.Namespace})
+		}
+		for _, name := range r.order {
+			r.allowed[name] = byEndpoint[endpointKey(r.byName[name])]
+		}
 	}
 
 	return r, nil
+}
+
+// validateAddr rejects an address that could never be dialed. Its errors
+// deliberately leave the address out: it is where credentials live, and a URL
+// that fails to parse cannot be reliably redacted.
+func validateAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	if isRedisURL(addr) {
+		u, err := url.Parse(addr)
+		if err != nil || u.Host == "" || u.Opaque != "" {
+			return errors.New("the redis URL is not valid; expected redis://[user:password@]host:port[/db], with special characters in the password percent-encoded")
+		}
+		if path := strings.Trim(u.Path, "/"); path != "" {
+			if db, err := strconv.Atoi(path); err != nil || db < 0 {
+				return errors.New("the redis URL names an invalid database; expected a number after the last slash")
+			}
+		}
+		return nil
+	}
+	if strings.Contains(addr, "://") {
+		return errors.New("the redis address has an unsupported scheme; use host:port or a redis:// or rediss:// URL")
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return errors.New("the redis address is not valid; use host:port or a redis:// or rediss:// URL")
+	}
+	return nil
+}
+
+// endpointKey identifies the Redis server a workspace talks to, so workspaces
+// that share one can be recognised. A workspace with only a supplied pool is
+// an endpoint of its own.
+func endpointKey(ws *Workspace) string {
+	if ws.Addr == "" {
+		return "pool:" + ws.Name
+	}
+	host := ws.Addr
+	if isRedisURL(ws.Addr) {
+		if u, err := url.Parse(ws.Addr); err == nil {
+			host = u.Host
+			if u.Port() == "" {
+				host = net.JoinHostPort(u.Hostname(), "6379")
+			}
+		}
+	}
+	return "addr:" + strings.ToLower(host)
 }
 
 // workspace returns the named workspace, or the first configured one when name
@@ -155,43 +292,155 @@ func (r *registry) workspace(name string) (*Workspace, error) {
 	return ws, nil
 }
 
-// pool returns the connection pool for a workspace's database, building it on
-// first use.
-func (r *registry) pool(ws *Workspace, db int) (*redis.Pool, error) {
-	if ws.Pool != nil && db == ws.DB {
-		return ws.Pool, nil
+// validNamespace reports whether a caller-chosen namespace is acceptable: of
+// bounded length and made of printable, non-space ASCII other than the
+// characters Redis treats as a key pattern.
+func validNamespace(ns string) bool {
+	if ns == "" || len(ns) > maxNamespaceLength {
+		return false
 	}
-	if ws.Addr == "" {
-		return nil, fmt.Errorf("workspace %q has no redis address configured, so only database %d is reachable", ws.Name, ws.DB)
+	for i := 0; i < len(ns); i++ {
+		c := ns[i]
+		if c <= ' ' || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case '*', '?', '[', ']', '\\':
+			return false
+		}
 	}
-	if db < 0 {
-		return nil, fmt.Errorf("invalid database index %d", db)
-	}
+	return true
+}
 
-	key := poolKey{workspace: ws.Name, db: db}
+// checkDB validates a caller-chosen database index for a workspace.
+func (r *registry) checkDB(ws *Workspace, db int) error {
+	if db == ws.DB {
+		return nil
+	}
+	if db < 0 || db > maxDBIndex {
+		return fmt.Errorf("invalid database %d", db)
+	}
+	if r.allowed != nil && len(r.allowedNamespaces(ws, db)) == 0 {
+		return &forbiddenError{fmt.Sprintf("database %d is not available in workspace %q", db, ws.Name)}
+	}
+	return nil
+}
+
+// allowedNamespaces lists the namespaces a restricted server allows in one
+// database of a workspace, in the order they were declared.
+func (r *registry) allowedNamespaces(ws *Workspace, db int) []string {
+	var out []string
+	for _, s := range r.allowed[ws.Name] {
+		if s.db == db {
+			out = append(out, s.namespace)
+		}
+	}
+	return out
+}
+
+// allowedDatabases lists the databases a restricted server allows in a
+// workspace.
+func (r *registry) allowedDatabases(ws *Workspace) map[int]bool {
+	out := make(map[int]bool)
+	for _, s := range r.allowed[ws.Name] {
+		out[s.db] = true
+	}
+	return out
+}
+
+// acquirePool returns the connection pool for a workspace's database, building
+// it on first use. The caller must hand it back with releasePool.
+func (r *registry) acquirePool(ws *Workspace, db int) (*poolEntry, error) {
+	if err := r.checkDB(ws, db); err != nil {
+		return nil, err
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.acquirePoolLocked(ws, db)
+}
 
-	if pool, ok := r.pools[key]; ok {
-		return pool, nil
+func (r *registry) acquirePoolLocked(ws *Workspace, db int) (*poolEntry, error) {
+	key := poolKey{workspace: ws.Name, db: db}
+
+	entry, ok := r.pools[key]
+	if !ok {
+		if ws.Addr == "" {
+			return nil, fmt.Errorf("workspace %q has no redis address configured, so only database %d is reachable", ws.Name, ws.DB)
+		}
+		entry = &poolEntry{
+			key:  key,
+			keep: db == ws.DB,
+			pool: &redis.Pool{
+				MaxActive:   ws.MaxActive,
+				MaxIdle:     ws.MaxIdle,
+				IdleTimeout: 240 * time.Second,
+				Wait:        true,
+				Dial:        func() (redis.Conn, error) { return r.dial(ws, db) },
+			},
+		}
+		r.pools[key] = entry
+		r.evictPoolsLocked(entry)
 	}
 
-	pool := &redis.Pool{
-		MaxActive:   ws.MaxActive,
-		MaxIdle:     ws.MaxIdle,
-		IdleTimeout: 240 * time.Second,
-		Wait:        true,
-		Dial:        func() (redis.Conn, error) { return dial(ws, db) },
-	}
-	r.pools[key] = pool
+	r.clock++
+	entry.used = r.clock
+	entry.refs++
+	return entry, nil
+}
 
-	return pool, nil
+// evictPoolsLocked drops the least recently used pools once there are more
+// than maxExtraPools beyond the workspaces' own, sparing the one just added.
+func (r *registry) evictPoolsLocked(added *poolEntry) {
+	for {
+		var (
+			extra  int
+			oldest *poolEntry
+		)
+		for _, e := range r.pools {
+			if e.keep {
+				continue
+			}
+			extra++
+			if e != added && (oldest == nil || e.used < oldest.used) {
+				oldest = e
+			}
+		}
+		if extra <= maxExtraPools || oldest == nil {
+			return
+		}
+
+		delete(r.pools, oldest.key)
+		for key, v := range r.views {
+			if v.entry == oldest {
+				delete(r.views, key)
+			}
+		}
+		oldest.evicted = true
+		if oldest.refs == 0 {
+			oldest.pool.Close()
+		}
+	}
+}
+
+// releasePool ends one use of a pool. An evicted pool is closed when its last
+// user lets go.
+func (r *registry) releasePool(entry *poolEntry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if entry.refs > 0 {
+		entry.refs--
+	}
+	if entry.evicted && entry.refs == 0 && !entry.external {
+		entry.pool.Close()
+	}
 }
 
 // resolve turns a (workspace, database, namespace) selection into the client
 // and enqueuer that serve it. Empty or negative components fall back to the
-// selected workspace's own defaults.
+// selected workspace's own defaults. The caller must hand the view back with
+// release.
 func (r *registry) resolve(name string, db int, namespace string) (*view, error) {
 	ws, err := r.workspace(name)
 	if err != nil {
@@ -200,44 +449,168 @@ func (r *registry) resolve(name string, db int, namespace string) (*view, error)
 	if db < 0 {
 		db = ws.DB
 	}
+	if err := r.checkDB(ws, db); err != nil {
+		return nil, err
+	}
+
 	if namespace == "" {
 		namespace = ws.Namespace
+		// The workspace's own namespace may not be one this database allows;
+		// open on one that is rather than refusing the switch.
+		if r.allowed != nil {
+			if allowed := r.allowedNamespaces(ws, db); len(allowed) > 0 && !slices.Contains(allowed, namespace) {
+				namespace = allowed[0]
+			}
+		}
+	}
+	if r.allowed != nil {
+		if !slices.Contains(r.allowedNamespaces(ws, db), namespace) {
+			return nil, &forbiddenError{fmt.Sprintf("that namespace in database %d is not available in workspace %q", db, ws.Name)}
+		}
+	} else if namespace != ws.Namespace && !validNamespace(namespace) {
+		return nil, fmt.Errorf("invalid namespace: use at most %d printable characters, without spaces or any of * ? [ ] \\", maxNamespaceLength)
 	}
 
 	key := viewKey{workspace: ws.Name, db: db, namespace: namespace}
 
 	r.mu.Lock()
-	if v, ok := r.views[key]; ok {
-		r.mu.Unlock()
-		return v, nil
-	}
-	r.mu.Unlock()
+	defer r.mu.Unlock()
 
-	pool, err := r.pool(ws, db)
+	entry, err := r.acquirePoolLocked(ws, db)
 	if err != nil {
 		return nil, err
 	}
 
-	v := &view{
-		Workspace: ws.Name,
-		DB:        db,
-		Namespace: namespace,
-		pool:      pool,
-		client:    work.NewClient(namespace, pool),
-		enqueuer:  work.NewEnqueuer(namespace, pool),
+	v, ok := r.views[key]
+	if !ok {
+		v = &view{
+			Workspace: ws.Name,
+			DB:        db,
+			Namespace: namespace,
+			pool:      entry.pool,
+			client:    work.NewClient(namespace, entry.pool),
+			enqueuer:  work.NewEnqueuer(namespace, entry.pool),
+			entry:     entry,
+		}
+		r.views[key] = v
+		r.evictViewsLocked(v)
+	}
+	v.used = r.clock
+
+	return v, nil
+}
+
+// evictViewsLocked drops the least recently used views beyond maxViews. A
+// request still holding one keeps working: only the cache forgets it.
+func (r *registry) evictViewsLocked(added *view) {
+	for len(r.views) > maxViews {
+		var (
+			oldestKey viewKey
+			oldest    *view
+		)
+		for key, v := range r.views {
+			if v != added && (oldest == nil || v.used < oldest.used) {
+				oldestKey, oldest = key, v
+			}
+		}
+		if oldest == nil {
+			return
+		}
+		delete(r.views, oldestKey)
+	}
+}
+
+// release ends a request's use of a view obtained from resolve.
+func (r *registry) release(v *view) {
+	r.releasePool(v.entry)
+}
+
+// dialConnectTimeout bounds how long a request waits on an unreachable Redis.
+const dialConnectTimeout = 10 * time.Second
+
+// dialLogInterval spaces out the log lines of a Redis that stays down.
+const dialLogInterval = 30 * time.Second
+
+// dial opens a connection for a workspace. A failure is logged with the
+// credentials removed and reported to the caller in general terms only.
+func (r *registry) dial(ws *Workspace, db int) (redis.Conn, error) {
+	conn, err := dial(ws, db)
+	if err == nil {
+		return conn, nil
+	}
+
+	var selectErr *selectError
+	if errors.As(err, &selectErr) {
+		// The server answered; the database is simply not one it has.
+		return nil, err
 	}
 
 	r.mu.Lock()
-	// Another request may have raced us here; either view is equivalent, so
-	// keep whichever landed first and let this one be collected.
-	if existing, ok := r.views[key]; ok {
-		v = existing
-	} else {
-		r.views[key] = v
+	quiet := time.Since(r.lastDialLog[ws.Name]) < dialLogInterval
+	if !quiet {
+		r.lastDialLog[ws.Name] = time.Now()
 	}
 	r.mu.Unlock()
+	if !quiet {
+		log.Printf("webui: workspace %q: cannot connect to redis at %s: %s",
+			ws.Name, RedactAddress(ws.Addr), redactError(err, ws))
+	}
 
-	return v, nil
+	return nil, &errRedisUnavailable{workspace: ws.Name}
+}
+
+// selectError reports a database the server refused to select.
+type selectError struct {
+	db  int
+	err error
+}
+
+func (e *selectError) Error() string {
+	return fmt.Sprintf("select database %d: %v", e.db, e.err)
+}
+
+// redactError renders a dial error without the workspace's credentials, which
+// URL parse errors quote in full.
+func redactError(err error, ws *Workspace) string {
+	msg := err.Error()
+	if ws.Addr != "" {
+		msg = strings.ReplaceAll(msg, ws.Addr, RedactAddress(ws.Addr))
+	}
+	for _, secret := range addrSecrets(ws) {
+		msg = strings.ReplaceAll(msg, secret, "redacted")
+	}
+	return msg
+}
+
+// addrSecrets lists the credential strings a workspace carries, both as
+// written and as decoded.
+func addrSecrets(ws *Workspace) []string {
+	var secrets []string
+	add := func(s string) {
+		if s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	add(ws.Password)
+	if isRedisURL(ws.Addr) {
+		_, rest, _ := strings.Cut(ws.Addr, "://")
+		if i := strings.LastIndex(rest, "@"); i >= 0 {
+			userinfo := rest[:i]
+			add(userinfo)
+			// With no colon the user part is itself the password.
+			secret, password, found := strings.Cut(userinfo, ":")
+			if found {
+				secret = password
+			}
+			add(secret)
+			if decoded, err := url.PathUnescape(secret); err == nil && decoded != secret {
+				add(decoded)
+			}
+		}
+	}
+	// Longest first, so a secret that contains another is replaced whole.
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
 }
 
 func dial(ws *Workspace, db int) (redis.Conn, error) {
@@ -246,12 +619,13 @@ func dial(ws *Workspace, db int) (redis.Conn, error) {
 		err  error
 	)
 
+	timeout := redis.DialConnectTimeout(dialConnectTimeout)
 	if isRedisURL(ws.Addr) {
-		conn, err = redis.DialURL(ws.Addr)
+		conn, err = redis.DialURL(ws.Addr, timeout)
 	} else if ws.Password != "" {
-		conn, err = redis.Dial("tcp", ws.Addr, redis.DialPassword(ws.Password))
+		conn, err = redis.Dial("tcp", ws.Addr, timeout, redis.DialPassword(ws.Password))
 	} else {
-		conn, err = redis.Dial("tcp", ws.Addr)
+		conn, err = redis.Dial("tcp", ws.Addr, timeout)
 	}
 	if err != nil {
 		return nil, err
@@ -262,7 +636,7 @@ func dial(ws *Workspace, db int) (redis.Conn, error) {
 	// including a switch back to 0.
 	if _, err := conn.Do("SELECT", db); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("select database %d: %w", db, err)
+		return nil, &selectError{db: db, err: err}
 	}
 
 	return conn, nil
@@ -289,24 +663,43 @@ func isRedisURL(addr string) bool {
 	return strings.HasPrefix(addr, "redis://") || strings.HasPrefix(addr, "rediss://")
 }
 
-// RedactAddress strips the password from a redis address so it is safe to
-// display or log.
+// RedactAddress strips the credentials from a redis address so it is safe to
+// display or log. The whole user part of a URL goes, not only what follows a
+// colon: redigo reads a lone "redis://secret@host" as the password.
 func RedactAddress(addr string) string {
 	if !isRedisURL(addr) {
+		// host:port carries no credentials, but do not trust that the value
+		// is well formed.
+		if i := strings.LastIndex(addr, "@"); i >= 0 {
+			return "redacted@" + addr[i+1:]
+		}
 		return addr
 	}
+
+	scheme, rest, _ := strings.Cut(addr, "://")
 	u, err := url.Parse(addr)
-	if err != nil {
-		return "redis://(unparseable)"
+	if err != nil || u.Host == "" {
+		// Unparseable, so nothing in it can be told apart from a secret
+		// except what follows the last "@", and then only up to the path.
+		if i := strings.LastIndex(rest, "@"); i >= 0 {
+			host, _, _ := strings.Cut(rest[i+1:], "/")
+			host, _, _ = strings.Cut(host, "?")
+			return scheme + "://redacted@" + host
+		}
+		return scheme + "://(unparseable)"
 	}
+
+	out := scheme + "://"
 	if u.User != nil {
-		// url.UserPassword percent-encodes its argument, so use a placeholder
-		// that survives encoding unchanged.
-		if _, hasPassword := u.User.Password(); hasPassword {
-			u.User = url.UserPassword(u.User.Username(), "redacted")
+		out += "redacted@"
+	}
+	out += u.Host
+	if path := strings.Trim(u.Path, "/"); path != "" {
+		if _, err := strconv.Atoi(path); err == nil {
+			out += "/" + path
 		}
 	}
-	return u.String()
+	return out
 }
 
 // --- Discovery ---
