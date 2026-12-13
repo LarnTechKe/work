@@ -5,9 +5,36 @@ import (
 	"time"
 )
 
-// defaultBackoffCalculator returns a rapidly increasing backoff counter which grows in an unbounded fashion.
+// maxBackoffSeconds bounds the delay before a retry (ten years), whatever the
+// backoff calculator returns.
+const maxBackoffSeconds int64 = 10 * 365 * 24 * 60 * 60
+
+// maxBackoffFails is the fail count above which the default backoff no longer
+// grows; its fourth power is still far below the int64 range.
+const maxBackoffFails = 10000
+
+// clampBackoff keeps a retry delay between zero and maxBackoffSeconds, so an
+// overflowing or absurd result can neither wrap into the past nor produce a
+// retry time Redis and workers cannot represent.
+func clampBackoff(seconds int64) int64 {
+	if seconds < 0 {
+		return 0
+	}
+	if seconds > maxBackoffSeconds {
+		return maxBackoffSeconds
+	}
+	return seconds
+}
+
+// defaultBackoffCalculator returns a rapidly increasing backoff counter, bounded by clampBackoff.
 func defaultBackoffCalculator(job *Job) int64 {
 	fails := job.Fails
+	if fails < 0 {
+		fails = 0
+	}
+	if fails > maxBackoffFails {
+		fails = maxBackoffFails
+	}
 	return (fails * fails * fails * fails) + 15 + (rand.Int63n(30) * (fails + 1))
 }
 
@@ -62,6 +89,9 @@ type EnqueueOptions struct {
 // LinearBackoff returns a BackoffCalculator that waits baseSeconds * failCount.
 func LinearBackoff(baseSeconds int64) BackoffCalculator {
 	return func(job *Job) int64 {
+		if baseSeconds > 0 && job.Fails > maxBackoffSeconds/baseSeconds {
+			return maxBackoffSeconds
+		}
 		return baseSeconds * job.Fails
 	}
 }
@@ -94,8 +124,13 @@ func backoffForStrategy(strategy BackoffStrategy, baseDelay int64) BackoffCalcul
 }
 
 // calcJobBackoff determines the backoff for a job, checking per-job config first,
-// then falling back to the job type default.
+// then falling back to the job type default. The result is never negative and
+// never more than maxBackoffSeconds.
 func calcJobBackoff(jt *jobType, job *Job) int64 {
+	return clampBackoff(rawJobBackoff(jt, job))
+}
+
+func rawJobBackoff(jt *jobType, job *Job) int64 {
 	// Check per-job backoff configuration
 	if job.BackoffType != nil {
 		baseDelay := int64(60)

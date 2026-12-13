@@ -28,8 +28,24 @@ func redisKeyJobs(namespace, jobName string) string {
 	return redisKeyJobsPrefix(namespace) + jobName
 }
 
+// Suffixes appended to a queue key ("<namespace>:jobs:<name>") to form the
+// queue's control keys. A job name ending in one of them would address another
+// queue's control key, so ValidateJobName rejects such names: add any new
+// suffix here and to reservedJobNameSuffixes.
+const (
+	redisSuffixInProgress     = ":inprogress"
+	redisSuffixPaused         = ":paused"
+	redisSuffixLock           = ":lock"
+	redisSuffixLockInfo       = ":lock_info"
+	redisSuffixMaxConcurrency = ":max_concurrency"
+)
+
+// redisHistoryIndexName is the key segment of the history index hash, which
+// shares the "<namespace>:history:" prefix with the per-job history sets.
+const redisHistoryIndexName = "index"
+
 func redisKeyJobsInProgress(namespace, poolID, jobName string) string {
-	return fmt.Sprintf("%s:%s:inprogress", redisKeyJobs(namespace, jobName), poolID)
+	return redisKeyJobs(namespace, jobName) + ":" + poolID + redisSuffixInProgress
 }
 
 func redisKeyRetry(namespace string) string {
@@ -57,28 +73,31 @@ func redisKeyHeartbeat(namespace, workerPoolID string) string {
 }
 
 func redisKeyJobsPaused(namespace, jobName string) string {
-	return redisKeyJobs(namespace, jobName) + ":paused"
+	return redisKeyJobs(namespace, jobName) + redisSuffixPaused
 }
 
 func redisKeyJobsLock(namespace, jobName string) string {
-	return redisKeyJobs(namespace, jobName) + ":lock"
+	return redisKeyJobs(namespace, jobName) + redisSuffixLock
 }
 
 func redisKeyJobsLockInfo(namespace, jobName string) string {
-	return redisKeyJobs(namespace, jobName) + ":lock_info"
+	return redisKeyJobs(namespace, jobName) + redisSuffixLockInfo
 }
 
 func redisKeyJobsConcurrency(namespace, jobName string) string {
-	return redisKeyJobs(namespace, jobName) + ":max_concurrency"
+	return redisKeyJobs(namespace, jobName) + redisSuffixMaxConcurrency
+}
+
+// redisKeyUniqueJobPrefix returns "<namespace>:unique:<jobName>:", the prefix
+// of every unique-job key of that job.
+func redisKeyUniqueJobPrefix(namespace, jobName string) string {
+	return redisNamespacePrefix(namespace) + "unique:" + jobName + ":"
 }
 
 func redisKeyUniqueJob(namespace, jobName string, args map[string]interface{}) (string, error) {
 	var buf bytes.Buffer
 
-	buf.WriteString(redisNamespacePrefix(namespace))
-	buf.WriteString("unique:")
-	buf.WriteString(jobName)
-	buf.WriteRune(':')
+	buf.WriteString(redisKeyUniqueJobPrefix(namespace, jobName))
 
 	if args != nil {
 		err := json.NewEncoder(&buf).Encode(args)
@@ -107,7 +126,7 @@ func redisKeyHistoryByName(namespace, jobName string) string {
 }
 
 func redisKeyHistoryIndex(namespace string) string {
-	return redisNamespacePrefix(namespace) + "history:index"
+	return redisNamespacePrefix(namespace) + "history:" + redisHistoryIndexName
 }
 
 // Used to fetch the next job to run
@@ -234,50 +253,169 @@ end
 return nil
 `
 
+// redisLuaUndecodableRecord defines undecodableRecord(raw, reason, now), which
+// builds the dead-set entry that stands in for a member no job can be decoded
+// from. The entry is a small, well-formed job. The member is carried hex
+// encoded, never as is: in full under raw_hex when it is at most
+// undecodableRawCap bytes, so the original can be recovered (see
+// UndecodableJobRaw), otherwise as a short prefix under raw_prefix_hex. Its ID
+// is the member's SHA-1, and its name contains a space so that it can never be
+// the name of a real queue. Keep in sync with undecodableJob in validate.go.
+const redisLuaUndecodableRecord = `
+local function toHex(s)
+  return (string.gsub(s, '.', function(c)
+    return string.format('%02x', string.byte(c))
+  end))
+end
+
+local function undecodableRecord(raw, reason, now)
+  local sha = redis.sha1hex(raw)
+  local args = {undecodable = true, raw_size = string.len(raw), raw_sha1 = sha}
+  if string.len(raw) <= ` + undecodableRawCapLua + ` then
+    args['raw_hex'] = toHex(raw)
+  else
+    args['raw_prefix_hex'] = toHex(string.sub(raw, 1, ` + undecodablePrefixBytesLua + `))
+  end
+  return cjson.encode({
+    name = '` + UndecodableJobName + `',
+    id = sha,
+    t = now,
+    fails = 1,
+    failed_at = now,
+    err = 'undecodable job: ' .. string.sub(tostring(reason), 1, 200),
+    args = args
+  })
+end
+`
+
+// Bounds on one call of the requeue script, which blocks Redis while it runs:
+// it inspects at most requeueScanLimit due entries and at most
+// requeueScanBytes bytes of them (but always at least one entry), reading
+// them from the set at most requeueScanBatch at a time.
+const (
+	requeueScanBatch = 100
+	requeueScanLimit = 2000
+	requeueScanBytes = 2 << 20
+)
+
 // KEYS[1] = zset of jobs (retry or scheduled), eg work:retry
-// KEYS[2] = zset of dead, eg work:dead. If we don't know the jobName of a job, we'll put it in dead.
+// KEYS[2] = zset of dead, eg work:dead. Entries no job can be decoded from are moved here.
 // KEYS[3...] = known job queues, eg ["work:jobs:create_watch", "work:jobs:send_email", ...]
 // ARGV[1] = jobs prefix, eg, "work:jobs:". We'll take that and append the job name from the JSON object in order to queue up a job
 // ARGV[2] = current time in epoch seconds
-var redisLuaZremLpushCmd = `
-local res, j, queue
--- Look past the first due job. A job whose name no pool in this process knows
--- (a typo, or a job type that was removed) would otherwise sit at the head of
--- the set and hold back every due job behind it.
-res = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', 0, 100)
-if #res == 0 then
-  return nil
+// ARGV[3] = how many due entries to skip before looking (optional, default 0)
+// ARGV[4] = how many due entries to inspect at most (optional)
+// ARGV[5] = how many bytes of due entries to inspect at most (optional)
+//
+// Every due entry inspected is either moved (to its queue if this pool knows
+// the job, to dead if no job can be decoded from it) or left where it is. A
+// job this pool does not know is left: pools with different job sets share a
+// namespace, so it may belong to another pool.
+//
+// Returns nil when nothing is due, otherwise {status, next}:
+//   - 'ok': at least one entry was moved, and the call stopped at a limit
+//     before the end of the due entries; call again with ARGV[3] = next
+//   - 'more': a limit was reached, nothing was moved, and more is due; call
+//     again with ARGV[3] = next
+//   - 'skip': the end of the due entries was reached; whatever is left
+//     belongs to other pools. next is 0.
+//
+// next counts the inspected entries that were left in place, so the following
+// call resumes exactly behind them instead of decoding them again.
+var redisLuaZremLpushCmd = redisLuaUndecodableRecord + fmt.Sprintf(`
+local known = {}
+for i = 3, #KEYS do
+  known[KEYS[i]] = true
 end
-for _,raw in ipairs(res) do
-  j = cjson.decode(raw)
-  queue = ARGV[1] .. j['name']
-  for _,v in pairs(KEYS) do
-    if v == queue then
+
+local now = tonumber(ARGV[2])
+local offset = tonumber(ARGV[3]) or 0
+local maxEntries = tonumber(ARGV[4]) or %d
+local maxBytes = tonumber(ARGV[5]) or %d
+local maxBatch = %d
+
+local pos = offset      -- due entries in front of the next one to inspect
+local inspected = 0
+local bytes = 0
+local moved = 0
+-- The size of the entries is unknown until they are read, so start with a
+-- small batch and size the following ones by what has been seen.
+local batch = 4
+local res, ok, j, queue, encoded
+
+while true do
+  res = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', pos, batch)
+  if #res == 0 then
+    if offset == 0 and inspected == 0 then
+      return nil
+    end
+    return {'skip', 0}
+  end
+  for _,raw in ipairs(res) do
+    if inspected > 0 and (inspected >= maxEntries or bytes + string.len(raw) > maxBytes) then
+      if moved > 0 then
+        return {'ok', pos}
+      end
+      return {'more', pos}
+    end
+    inspected = inspected + 1
+    bytes = bytes + string.len(raw)
+
+    ok, j = pcall(cjson.decode, raw)
+    if ok and (type(j) ~= 'table' or type(j['name']) ~= 'string') then
+      ok = false
+      j = 'not a job object'
+    end
+    if not ok then
+      -- No pool can ever run this entry, and left in place it would be
+      -- decoded again on every pass.
       redis.call('zrem', KEYS[1], raw)
-      j['t'] = tonumber(ARGV[2])
-      redis.call('lpush', queue, cjson.encode(j))
-      return 'ok'
+      redis.call('zadd', KEYS[2], now, undecodableRecord(raw, j, now))
+      moved = moved + 1
+    else
+      queue = ARGV[1] .. j['name']
+      if known[queue] then
+        j['t'] = now
+        ok, encoded = pcall(cjson.encode, j)
+        redis.call('zrem', KEYS[1], raw)
+        if ok then
+          redis.call('lpush', queue, encoded)
+        else
+          redis.call('zadd', KEYS[2], now, undecodableRecord(raw, encoded, now))
+        end
+        moved = moved + 1
+      else
+        pos = pos + 1
+      end
     end
   end
+  if #res < batch then
+    return {'skip', 0}
+  end
+  batch = math.floor((maxBytes - bytes) / (bytes / inspected + 1))
+  if batch < 1 then
+    batch = 1
+  elseif batch > maxBatch then
+    batch = maxBatch
+  end
 end
-return 'skip'
-`
+`, requeueScanLimit, requeueScanBytes, requeueScanBatch)
 
 // KEYS[1] = zset of (dead|scheduled|retry), eg, work:dead
 // ARGV[1] = died at. The z rank of the job.
-// ARGV[2] = job ID to requeue
+// ARGV[2] = job ID to delete. A member also matches when this is the SHA-1 of its bytes, which is the ID the client lists a member under when no job can be decoded from it.
 // Returns:
 // - number of jobs deleted (typically 1 or 0)
 // - job bytes (last job only)
 var redisLuaDeleteSingleCmd = `
-local jobs, i, j, deletedCount, jobBytes
+local jobs, i, ok, j, deletedCount, jobBytes
 jobs = redis.call('zrangebyscore', KEYS[1], ARGV[1], ARGV[1])
 local jobCount = #jobs
 jobBytes = ''
 deletedCount = 0
 for i=1,jobCount do
-  j = cjson.decode(jobs[i])
-  if j['id'] == ARGV[2] then
+  ok, j = pcall(cjson.decode, jobs[i])
+  if (ok and type(j) == 'table' and j['id'] == ARGV[2]) or redis.sha1hex(jobs[i]) == ARGV[2] then
     redis.call('zrem', KEYS[1], jobs[i])
     deletedCount = deletedCount + 1
     jobBytes = jobs[i]
@@ -294,32 +432,42 @@ return {deletedCount, jobBytes}
 // ARGV[4] = job ID to requeue
 // Returns: number of jobs requeued (typically 1 or 0)
 var redisLuaRequeueSingleDeadCmd = `
-local jobs, i, j, queue, found, requeuedCount
+local jobs, i, ok, j, queue, found, requeuedCount, encoded
 jobs = redis.call('zrangebyscore', KEYS[1], ARGV[3], ARGV[3])
 local jobCount = #jobs
 requeuedCount = 0
 for i=1,jobCount do
-  j = cjson.decode(jobs[i])
-  if j['id'] == ARGV[4] then
-    redis.call('zrem', KEYS[1], jobs[i])
-    queue = ARGV[1] .. j['name']
+  -- A member no job can be decoded from is skipped: it cannot be run.
+  ok, j = pcall(cjson.decode, jobs[i])
+  if ok and type(j) == 'table' and j['id'] == ARGV[4] then
+    queue = ARGV[1] .. (type(j['name']) == 'string' and j['name'] or '')
     found = false
     for _,v in pairs(KEYS) do
       if v == queue then
-        j['t'] = tonumber(ARGV[2])
-        j['fails'] = nil
-        j['failed_at'] = nil
-        j['err'] = nil
-        redis.call('lpush', queue, cjson.encode(j))
-        requeuedCount = requeuedCount + 1
         found = true
         break
       end
     end
-    if not found then
+    if found then
+      j['t'] = tonumber(ARGV[2])
+      j['fails'] = nil
+      j['failed_at'] = nil
+      j['err'] = nil
+    else
       j['err'] = 'unknown job when requeueing'
       j['failed_at'] = tonumber(ARGV[2])
-      redis.call('zadd', KEYS[1], ARGV[2] + 5, cjson.encode(j))
+    end
+    -- Encode before removing anything: a member that decodes but cannot be
+    -- encoded again (a number like 1e999) stays where it is.
+    ok, encoded = pcall(cjson.encode, j)
+    if ok then
+      redis.call('zrem', KEYS[1], jobs[i])
+      if found then
+        redis.call('lpush', queue, encoded)
+        requeuedCount = requeuedCount + 1
+      else
+        redis.call('zadd', KEYS[1], ARGV[2] + 5, encoded)
+      end
     end
   end
 end
@@ -333,31 +481,43 @@ return requeuedCount
 // ARGV[3] = max number of jobs to requeue
 // Returns: number of jobs requeued
 var redisLuaRequeueAllDeadCmd = `
-local jobs, i, j, queue, found, requeuedCount
+local jobs, i, ok, j, queue, found, requeuedCount, encoded
 jobs = redis.call('zrangebyscore', KEYS[1], '-inf', ARGV[2], 'LIMIT', 0, ARGV[3])
 local jobCount = #jobs
 requeuedCount = 0
 for i=1,jobCount do
-  j = cjson.decode(jobs[i])
-  redis.call('zrem', KEYS[1], jobs[i])
-  queue = ARGV[1] .. j['name']
-  found = false
-  for _,v in pairs(KEYS) do
-    if v == queue then
+  -- A member no job can be decoded from is skipped and stays where it is.
+  ok, j = pcall(cjson.decode, jobs[i])
+  if ok and type(j) == 'table' then
+    queue = ARGV[1] .. (type(j['name']) == 'string' and j['name'] or '')
+    found = false
+    for _,v in pairs(KEYS) do
+      if v == queue then
+        found = true
+        break
+      end
+    end
+    if found then
       j['t'] = tonumber(ARGV[2])
       j['fails'] = nil
       j['failed_at'] = nil
       j['err'] = nil
-      redis.call('lpush', queue, cjson.encode(j))
-      requeuedCount = requeuedCount + 1
-      found = true
-      break
+    else
+      j['err'] = 'unknown job when requeueing'
+      j['failed_at'] = tonumber(ARGV[2])
     end
-  end
-  if not found then
-    j['err'] = 'unknown job when requeueing'
-    j['failed_at'] = tonumber(ARGV[2])
-    redis.call('zadd', KEYS[1], ARGV[2] + 5, cjson.encode(j))
+    -- Encode before removing anything: a member that decodes but cannot be
+    -- encoded again (a number like 1e999) stays where it is.
+    ok, encoded = pcall(cjson.encode, j)
+    if ok then
+      redis.call('zrem', KEYS[1], jobs[i])
+      if found then
+        redis.call('lpush', queue, encoded)
+        requeuedCount = requeuedCount + 1
+      else
+        redis.call('zadd', KEYS[1], ARGV[2] + 5, encoded)
+      end
+    end
   end
 end
 return requeuedCount

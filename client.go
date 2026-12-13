@@ -134,14 +134,18 @@ type WorkerObservation struct {
 
 // WorkerObservations returns all of the WorkerObservation's it finds for all worker pools' workers.
 func (c *Client) WorkerObservations() ([]*WorkerObservation, error) {
-	conn := c.pool.Get()
-	defer conn.Close()
-
+	// Read the heartbeats before taking a connection: WorkerPoolHeartbeats
+	// takes one of its own, and a caller that holds one connection while
+	// waiting for a second deadlocks a pool whose connections are all held
+	// by callers doing the same.
 	hbs, err := c.WorkerPoolHeartbeats()
 	if err != nil {
 		logError("worker_observations.worker_pool_heartbeats", err)
 		return nil, err
 	}
+
+	conn := c.pool.Get()
+	defer conn.Close()
 
 	var workerIDs []string
 	for _, hb := range hbs {
@@ -271,7 +275,9 @@ func (c *Client) Queues() ([]*Queue, error) {
 
 			job, err := newJob(b, nil, nil)
 			if err != nil {
+				// The oldest entry is not a readable job; its age is unknown.
 				logError("client.queues.new_job", err)
+				continue
 			}
 			s.Latency = now - job.EnqueuedAt
 		}
@@ -554,8 +560,10 @@ func (c *Client) DeleteScheduledJob(scheduledFor int64, jobID string) error {
 	if len(jobBytes) > 0 {
 		job, err := newJob(jobBytes, nil, nil)
 		if err != nil {
+			// The entry is already deleted, and an entry that is not a
+			// readable job has no unique key to clean up.
 			logError("client.delete_scheduled_job.new_job", err)
-			return err
+			return nil
 		}
 
 		if job.Unique {
@@ -649,8 +657,12 @@ func (c *Client) getZsetPage(key string, page uint) ([]jobScore, int64, error) {
 	for i, jws := range jobsWithScores {
 		job, err := newJob(jws.JobBytes, nil, nil)
 		if err != nil {
+			// One unreadable entry must not hide the rest of the page. List it
+			// under the SHA-1 of its bytes, which the delete functions accept
+			// as its ID.
 			logError("client.get_zset_page.new_job", err)
-			return nil, 0, err
+			job = undecodableJob(jws.JobBytes, err.Error(), "", jws.Score)
+			job.rawJSON = jws.JobBytes
 		}
 
 		jobsWithScores[i].job = job

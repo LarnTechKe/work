@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/gomodule/redigo/redis"
@@ -185,10 +186,38 @@ func (w *worker) fetchJob() (*Job, error) {
 
 	job, err := newJob(rawJSON, dequeuedFrom, inProgQueue)
 	if err != nil {
-		return nil, err
+		// The fetch script has already taken the queue's lock and moved the
+		// entry to the in-progress list. Undo both, or the entry is stranded
+		// and the concurrency slot is never given back.
+		w.discardUndecodableJob(conn, rawJSON, dequeuedFrom, inProgQueue, err)
+		return nil, fmt.Errorf("moved an undecodable entry of %s to the dead set: %v", dequeuedFrom, err)
 	}
 
 	return job, nil
+}
+
+// discardUndecodableJob finishes an entry that was fetched but cannot be
+// decoded into a job: it leaves the in-progress list, the queue's lock and
+// lock info are released exactly as for a finished job, and a record of it is
+// added to the dead set.
+func (w *worker) discardUndecodableJob(conn redis.Conn, rawJSON, dequeuedFrom, inProgQueue []byte, cause error) {
+	queueKey := string(dequeuedFrom)
+	jobName := strings.TrimPrefix(queueKey, redisKeyJobsPrefix(w.namespace))
+	now := nowEpochSeconds()
+
+	conn.Send("MULTI")
+	conn.Send("LREM", inProgQueue, 1, rawJSON)
+	conn.Send("DECR", queueKey+redisSuffixLock)
+	conn.Send("HINCRBY", queueKey+redisSuffixLockInfo, w.poolID, -1)
+	record, err := undecodableJob(rawJSON, cause.Error(), jobName, now).serialize()
+	if err != nil {
+		logError("worker.discard_undecodable_job.serialize", err)
+	} else {
+		conn.Send("ZADD", redisKeyDead(w.namespace), now, record)
+	}
+	if _, err := conn.Do("EXEC"); err != nil {
+		logError("worker.discard_undecodable_job.exec", err)
+	}
 }
 
 func (w *worker) processJob(job *Job) {
@@ -232,6 +261,12 @@ func (w *worker) getAndDeleteUniqueJob(job *Job) *Job {
 	var err error
 
 	if job.UniqueKey != "" {
+		// The key comes from the job's JSON. Only ever read and delete a
+		// unique-job key of this job in this namespace.
+		if !strings.HasPrefix(job.UniqueKey, redisKeyUniqueJobPrefix(w.namespace, job.Name)) {
+			logError("worker.delete_unique_job.key", fmt.Errorf("ignoring unique key of job %s (%s): it is not a unique-job key of this job", job.ID, job.Name))
+			return nil
+		}
 		uniqueKey = job.UniqueKey
 	} else { // For jobs put in queue prior to this change. In the future this can be deleted as there will always be a UniqueKey
 		uniqueKey, err = redisKeyUniqueJob(w.namespace, job.Name, job.Args)
@@ -268,6 +303,10 @@ func (w *worker) getAndDeleteUniqueJob(job *Job) *Job {
 		logError("worker.delete_unique_job.updated_job", err)
 		return nil
 	}
+	// The in-progress list holds the bytes that were fetched, not the bytes
+	// stored under the unique key, and it is by those that the entry is
+	// removed when the job finishes.
+	jobWithArgs.rawJSON = job.rawJSON
 
 	return jobWithArgs
 }
@@ -276,10 +315,19 @@ func (w *worker) removeJobFromInProgress(job *Job, fate terminateOp, history ter
 	conn := w.pool.Get()
 	defer conn.Close()
 
+	// Release the lock of the queue the job was fetched from, which is the
+	// one the fetch script took. The name inside the job's JSON can differ
+	// from it, and releasing by that name would leave this queue's lock held
+	// and push the other queue's below zero.
+	queueKey := string(job.dequeuedFrom)
+	if queueKey == "" {
+		queueKey = redisKeyJobs(w.namespace, job.Name)
+	}
+
 	conn.Send("MULTI")
 	conn.Send("LREM", job.inProgQueue, 1, job.rawJSON)
-	conn.Send("DECR", redisKeyJobsLock(w.namespace, job.Name))
-	conn.Send("HINCRBY", redisKeyJobsLockInfo(w.namespace, job.Name), w.poolID, -1)
+	conn.Send("DECR", queueKey+redisSuffixLock)
+	conn.Send("HINCRBY", queueKey+redisSuffixLockInfo, w.poolID, -1)
 	fate(conn)
 	history(conn)
 	if _, err := conn.Do("EXEC"); err != nil {
@@ -340,10 +388,14 @@ func (w *worker) resolveHistoryStatus(jt *jobType, job *Job) string {
 
 func recordHistory(w *worker, job *Job, status string) terminateOp {
 	now := nowEpochSeconds()
+	// History gets a copy of the job, so that large arguments can be left out
+	// of it without touching the job being retried or dead-lettered.
+	recorded := *job
+	recorded.Args = historyArgs(job.Args)
 	hj := &HistoryJob{
 		CompletedAt: now,
 		Status:      status,
-		Job:         job,
+		Job:         &recorded,
 	}
 	rawJSON, err := json.Marshal(hj)
 	if err != nil {

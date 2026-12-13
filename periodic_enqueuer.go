@@ -95,8 +95,15 @@ func (pe *periodicEnqueuer) enqueue() error {
 
 	// Enqueue code-defined periodic jobs
 	for _, pj := range pe.periodicJobs {
+		if !scheduleFires(pj.schedule) {
+			logError("periodic_enqueuer.enqueue", fmt.Errorf("skipping periodic job %s: the cron expression %q never fires", pj.jobName, pj.spec))
+			continue
+		}
+		// One job that cannot be enqueued must not keep the others, or the
+		// Redis-stored schedules, from running.
 		if err := pe.enqueuePeriodicJob(conn, pj, nowTime, horizon); err != nil {
-			return err
+			logError("periodic_enqueuer.enqueue_periodic_job", fmt.Errorf("skipping periodic job %s: %v", pj.jobName, err))
+			continue
 		}
 	}
 
@@ -112,7 +119,7 @@ func (pe *periodicEnqueuer) enqueue() error {
 }
 
 func (pe *periodicEnqueuer) enqueuePeriodicJob(conn redis.Conn, pj *periodicJob, nowTime time.Time, horizon time.Time) error {
-	for t := pj.schedule.Next(nowTime); t.Before(horizon); t = pj.schedule.Next(t) {
+	for _, t := range periodicTicks(pj.schedule, nowTime, horizon) {
 		epoch := t.Unix()
 		id := makeUniquePeriodicID(pj.jobName, pj.spec, epoch)
 
@@ -125,7 +132,7 @@ func (pe *periodicEnqueuer) enqueuePeriodicJob(conn redis.Conn, pj *periodicJob,
 			Args:       pj.args,
 		}
 
-		rawJSON, err := job.serialize()
+		rawJSON, err := job.serializeChecked()
 		if err != nil {
 			return err
 		}
@@ -158,9 +165,15 @@ func (pe *periodicEnqueuer) enqueueRedisSchedules(conn redis.Conn, nowTime time.
 			continue
 		}
 
+		// A stored schedule that cannot run is skipped, and reported once per
+		// pass, so that it cannot hold up the other schedules.
 		schedule, err := ParsePeriodicSpec(s.Spec)
 		if err != nil {
-			logError("periodic_enqueuer.parse_cron_spec", err)
+			logError("periodic_enqueuer.parse_cron_spec", fmt.Errorf("skipping schedule %q: %v", s.Name, err))
+			continue
+		}
+		if err := ValidateJobName(s.JobName); err != nil {
+			logError("periodic_enqueuer.job_name", fmt.Errorf("skipping schedule %q: %v", s.Name, err))
 			continue
 		}
 

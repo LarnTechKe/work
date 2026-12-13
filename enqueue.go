@@ -36,6 +36,8 @@ func NewEnqueuer(namespace string, pool *redis.Pool) *Enqueuer {
 }
 
 // Enqueue will enqueue the specified job name and arguments. The args param can be nil if no args ar needed.
+// Like every enqueue method, it returns an error without enqueueing when the name does not pass ValidateJobName,
+// when the encoded job is larger than MaxJobPayloadBytes, or when the arguments nest deeper than MaxJobArgsDepth.
 // Example: e.Enqueue("send_email", work.Q{"addr": "test@example.com"})
 func (e *Enqueuer) Enqueue(jobName string, args map[string]interface{}) (*Job, error) {
 	job := &Job{
@@ -45,7 +47,7 @@ func (e *Enqueuer) Enqueue(jobName string, args map[string]interface{}) (*Job, e
 		Args:       args,
 	}
 
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +75,7 @@ func (e *Enqueuer) EnqueueIn(jobName string, secondsFromNow int64, args map[stri
 		Args:       args,
 	}
 
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, err
 	}
@@ -165,14 +167,23 @@ func (e *Enqueuer) EnqueueWithOptions(jobName string, args map[string]interface{
 
 	// Apply per-job retry configuration
 	if opts.Retry != nil {
+		// Out-of-range values are lowered to the limit. Redis rewrites very
+		// large numbers in exponent form when it requeues a job, which a
+		// worker can no longer read as an integer.
 		if opts.Retry.MaxRetries > 0 {
 			mr := opts.Retry.MaxRetries
+			if mr > MaxJobRetries {
+				mr = MaxJobRetries
+			}
 			job.MaxRetries = &mr
 		}
 		bt := int(opts.Retry.Strategy)
 		job.BackoffType = &bt
 		if opts.Retry.BaseDelay > 0 {
 			bd := opts.Retry.BaseDelay
+			if bd > MaxRetryBaseDelay {
+				bd = MaxRetryBaseDelay
+			}
 			job.BackoffBase = &bd
 		}
 	}
@@ -193,7 +204,7 @@ func (e *Enqueuer) EnqueueWithOptions(jobName string, args map[string]interface{
 }
 
 func (e *Enqueuer) enqueueWithJob(job *Job) (*Job, error) {
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +224,7 @@ func (e *Enqueuer) enqueueWithJob(job *Job) (*Job, error) {
 }
 
 func (e *Enqueuer) enqueueInWithJob(job *Job, secondsFromNow int64) (*Job, error) {
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +247,10 @@ func (e *Enqueuer) enqueueInWithJob(job *Job, secondsFromNow int64) (*Job, error
 }
 
 func (e *Enqueuer) enqueueUniqueWithJob(job *Job, keyMap map[string]interface{}, secondsFromNow int64) (*Job, error) {
+	if err := ValidateJobName(job.Name); err != nil {
+		return nil, err
+	}
+
 	useDefaultKeys := false
 	if keyMap == nil {
 		useDefaultKeys = true
@@ -250,7 +265,7 @@ func (e *Enqueuer) enqueueUniqueWithJob(job *Job, keyMap map[string]interface{},
 	job.Unique = true
 	job.UniqueKey = uniqueKey
 
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +332,10 @@ func (e *Enqueuer) addToKnownJobs(conn redis.Conn, jobName string) error {
 type enqueueFnType func(*int64) (string, error)
 
 func (e *Enqueuer) uniqueJobHelper(jobName string, args map[string]interface{}, keyMap map[string]interface{}) (enqueueFnType, *Job, error) {
+	if err := ValidateJobName(jobName); err != nil {
+		return nil, nil, err
+	}
+
 	useDefaultKeys := false
 	if keyMap == nil {
 		useDefaultKeys = true
@@ -337,7 +356,7 @@ func (e *Enqueuer) uniqueJobHelper(jobName string, args map[string]interface{}, 
 		UniqueKey:  uniqueKey,
 	}
 
-	rawJSON, err := job.serialize()
+	rawJSON, err := job.serializeChecked()
 	if err != nil {
 		return nil, nil, err
 	}

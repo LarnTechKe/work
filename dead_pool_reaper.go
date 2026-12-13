@@ -78,6 +78,8 @@ func (r *deadPoolReaper) reap() error {
 		return err
 	}
 
+	// Everything below runs on this one connection. Taking a second one
+	// while holding it would deadlock a pool that has none to spare.
 	conn := r.pool.Get()
 	defer conn.Close()
 
@@ -88,7 +90,7 @@ func (r *deadPoolReaper) reap() error {
 		lockJobTypes := jobTypes
 		// if we found jobs from the heartbeat, requeue them and remove the heartbeat
 		if len(jobTypes) > 0 {
-			r.requeueInProgressJobs(deadPoolID, jobTypes)
+			r.requeueInProgressJobsConn(conn, deadPoolID, jobTypes)
 			if _, err = conn.Do("DEL", redisKeyHeartbeat(r.namespace, deadPoolID)); err != nil {
 				return err
 			}
@@ -101,13 +103,13 @@ func (r *deadPoolReaper) reap() error {
 			return err
 		}
 		// Cleanup any stale lock info
-		if err = r.cleanStaleLockInfo(deadPoolID, lockJobTypes); err != nil {
+		if err = r.cleanStaleLockInfoConn(conn, deadPoolID, lockJobTypes); err != nil {
 			return err
 		}
 	}
 
-	// Clean up history entries older than 15 days
-	if err := r.cleanHistory(); err != nil {
+	// Clean up history entries older than 15 days or above the size caps
+	if err := r.cleanHistoryConn(conn); err != nil {
 		logError("dead_pool_reaper.clean_history", err)
 	}
 
@@ -115,6 +117,12 @@ func (r *deadPoolReaper) reap() error {
 }
 
 func (r *deadPoolReaper) cleanStaleLockInfo(poolID string, jobTypes []string) error {
+	conn := r.pool.Get()
+	defer conn.Close()
+	return r.cleanStaleLockInfoConn(conn, poolID, jobTypes)
+}
+
+func (r *deadPoolReaper) cleanStaleLockInfoConn(conn redis.Conn, poolID string, jobTypes []string) error {
 	numKeys := len(jobTypes) * 2
 	redisReapLocksScript := redis.NewScript(numKeys, redisLuaReapStaleLocks)
 	var scriptArgs = make([]interface{}, 0, numKeys+1) // +1 for argv[1]
@@ -124,8 +132,6 @@ func (r *deadPoolReaper) cleanStaleLockInfo(poolID string, jobTypes []string) er
 	}
 	scriptArgs = append(scriptArgs, poolID) // ARGV[1]
 
-	conn := r.pool.Get()
-	defer conn.Close()
 	if _, err := redisReapLocksScript.Do(conn, scriptArgs...); err != nil {
 		return err
 	}
@@ -133,7 +139,7 @@ func (r *deadPoolReaper) cleanStaleLockInfo(poolID string, jobTypes []string) er
 	return nil
 }
 
-func (r *deadPoolReaper) requeueInProgressJobs(poolID string, jobTypes []string) error {
+func (r *deadPoolReaper) requeueInProgressJobsConn(conn redis.Conn, poolID string, jobTypes []string) error {
 	numKeys := len(jobTypes) * requeueKeysPerJob
 	redisRequeueScript := redis.NewScript(numKeys, redisLuaReenqueueJob)
 	var scriptArgs = make([]interface{}, 0, numKeys+1)
@@ -143,9 +149,6 @@ func (r *deadPoolReaper) requeueInProgressJobs(poolID string, jobTypes []string)
 		scriptArgs = append(scriptArgs, redisKeyJobsInProgress(r.namespace, poolID, jobType), redisKeyJobs(r.namespace, jobType), redisKeyJobsLock(r.namespace, jobType), redisKeyJobsLockInfo(r.namespace, jobType)) // KEYS[1-4 * N]
 	}
 	scriptArgs = append(scriptArgs, poolID) // ARGV[1]
-
-	conn := r.pool.Get()
-	defer conn.Close()
 
 	// Keep moving jobs until all queues are empty
 	for {
@@ -207,10 +210,7 @@ func (r *deadPoolReaper) findDeadPools() (map[string][]string, error) {
 
 const historyRetentionSeconds = 15 * 24 * 60 * 60 // 15 days
 
-func (r *deadPoolReaper) cleanHistory() error {
-	conn := r.pool.Get()
-	defer conn.Close()
-
+func (r *deadPoolReaper) cleanHistoryConn(conn redis.Conn) error {
 	cutoff := nowEpochSeconds() - int64(historyRetentionSeconds)
 
 	// Clean main history ZSET
@@ -227,6 +227,11 @@ func (r *deadPoolReaper) cleanHistory() error {
 		if _, err := conn.Do("ZREMRANGEBYSCORE", redisKeyHistoryByName(r.namespace, jobName), "-inf", cutoff); err != nil {
 			logError("dead_pool_reaper.clean_history_by_name", err)
 		}
+	}
+
+	// Remove the oldest entries above the size caps.
+	if err := trimHistory(conn, r.namespace, jobNames); err != nil {
+		return err
 	}
 
 	// Clean the history index HASH via HSCAN
