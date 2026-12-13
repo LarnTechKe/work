@@ -388,10 +388,14 @@ func (w *worker) resolveHistoryStatus(jt *jobType, job *Job) string {
 
 func recordHistory(w *worker, job *Job, status string) terminateOp {
 	now := nowEpochSeconds()
+	// History gets a copy of the job, so that large arguments can be left out
+	// of it without touching the job being retried or dead-lettered.
+	recorded := *job
+	recorded.Args = historyArgs(job.Args)
 	hj := &HistoryJob{
 		CompletedAt: now,
 		Status:      status,
-		Job:         job,
+		Job:         &recorded,
 	}
 	rawJSON, err := json.Marshal(hj)
 	if err != nil {

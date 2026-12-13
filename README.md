@@ -244,6 +244,8 @@ total, _ := client.HistoryCount()
 
 History is also accessible from the Web UI dashboard.
 
+History is bounded. Entries older than 15 days are removed, the log keeps at most `work.MaxHistoryEntries` entries (200,000) and `work.MaxHistoryEntriesPerJob` per job name (50,000), dropping the oldest first, and a job whose arguments encode to more than `work.MaxHistoryArgsBytes` (8 KiB) is recorded with each large argument replaced by a note of its size. The job that runs, retries or is dead-lettered always keeps its full arguments. Set the variables before starting worker pools to change the limits.
+
 ## Unique Jobs
 
 ```go

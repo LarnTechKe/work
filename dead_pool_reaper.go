@@ -108,7 +108,7 @@ func (r *deadPoolReaper) reap() error {
 		}
 	}
 
-	// Clean up history entries older than 15 days
+	// Clean up history entries older than 15 days or above the size caps
 	if err := r.cleanHistoryConn(conn); err != nil {
 		logError("dead_pool_reaper.clean_history", err)
 	}
@@ -227,6 +227,11 @@ func (r *deadPoolReaper) cleanHistoryConn(conn redis.Conn) error {
 		if _, err := conn.Do("ZREMRANGEBYSCORE", redisKeyHistoryByName(r.namespace, jobName), "-inf", cutoff); err != nil {
 			logError("dead_pool_reaper.clean_history_by_name", err)
 		}
+	}
+
+	// Remove the oldest entries above the size caps.
+	if err := trimHistory(conn, r.namespace, jobNames); err != nil {
+		return err
 	}
 
 	// Clean the history index HASH via HSCAN
