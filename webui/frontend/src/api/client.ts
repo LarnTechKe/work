@@ -28,8 +28,36 @@ import type {
  */
 let apiContext: WorkContext | null = null
 
+/**
+ * Resolves once the first context is set. Scoped requests wait for it, so one
+ * made in the instant before the workspace list has loaded is sent against the
+ * selected workspace rather than with no workspace at all, which the server
+ * refuses for writes.
+ */
+let contextReady: () => void = () => {}
+const contextSet = new Promise<void>((resolve) => {
+  contextReady = resolve
+})
+
 export function setApiContext(context: WorkContext | null) {
   apiContext = context
+  if (context) contextReady()
+}
+
+/**
+ * Called when the server refuses a read for the context it was sent with: the
+ * selection points at a database or namespace this dashboard may not open,
+ * typically one remembered from before the server was restricted.
+ */
+let onContextRefused: ((context: WorkContext) => void) | null = null
+
+export function setContextRefusedHandler(handler: ((context: WorkContext) => void) | null) {
+  onContextRefused = handler
+}
+
+/** Requests that list workspaces, databases and namespaces carry no context. */
+function isScoped(url: string) {
+  return !url.startsWith('/api/contexts')
 }
 
 function contextHeaders(): Record<string, string> {
@@ -44,6 +72,8 @@ function contextHeaders(): Record<string, string> {
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  if (isScoped(url) && !apiContext) await contextSet
+  const sentWith = isScoped(url) ? apiContext : null
   const res = await fetch(url, {
     ...options,
     headers: {
@@ -53,6 +83,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     },
   })
   if (!res.ok) {
+    const isRead = !options?.method || options.method === 'GET'
+    if (res.status === 403 && isRead && sentWith) onContextRefused?.(sentWith)
     const body = await res.json().catch(() => ({}))
     throw new Error(body.error || `Request failed: ${res.status}`)
   }

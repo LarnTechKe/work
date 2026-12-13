@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, setApiContext } from '../api/client'
+import { api, setApiContext, setContextRefusedHandler } from '../api/client'
 import type { WorkspaceInfo, WorkContext } from '../api/types'
 
 const STORAGE_KEY = 'work.context'
@@ -133,6 +133,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [queryClient],
   )
+
+  // A selection the server refuses, such as a database remembered from before
+  // the dashboard was restricted to its configured namespaces, would leave
+  // every page showing an error. Fall back to the workspace's own database and
+  // namespace. A refusal while already on those is left for the page to show.
+  useEffect(() => {
+    setContextRefusedHandler((refused) => {
+      if (!context || !workspaces) return
+      if (refused.workspace !== context.workspace || refused.db !== context.db || refused.namespace !== context.namespace) return
+      const ws = workspaces.find((w) => w.name === refused.workspace)
+      if (!ws) return
+      const fallback = defaultContext(ws)
+      if (fallback.db === context.db && (context.namespace === '' || fallback.namespace === context.namespace)) return
+      change(fallback)
+    })
+    return () => setContextRefusedHandler(null)
+  }, [context, workspaces, change])
 
   const selectWorkspace = useCallback(
     (name: string) => {
