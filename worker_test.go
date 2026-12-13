@@ -469,6 +469,10 @@ func getInt64(pool *redis.Pool, key string) int64 {
 	defer conn.Close()
 
 	v, err := redis.Int64(conn.Do("GET", key))
+	if err == redis.ErrNil {
+		// The counter has not been written yet, which reads as zero.
+		return 0
+	}
 	if err != nil {
 		panic("could not GET int64: " + err.Error())
 	}
@@ -480,6 +484,10 @@ func hgetInt64(pool *redis.Pool, redisKey, hashKey string) int64 {
 	defer conn.Close()
 
 	v, err := redis.Int64(conn.Do("HGET", redisKey, hashKey))
+	if err == redis.ErrNil {
+		// The counter has not been written yet, which reads as zero.
+		return 0
+	}
 	if err != nil {
 		panic("could not HGET int64: " + err.Error())
 	}

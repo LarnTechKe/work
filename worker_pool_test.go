@@ -174,7 +174,14 @@ func TestWorkerPoolPauseSingleThreadedJobs(t *testing.T) {
 
 	// pause work, provide time for outstanding jobs to finish and queue up another job
 	pauseJobs(ns, job1, pool)
-	time.Sleep(2 * time.Millisecond)
+	// A job fetched just before the pause is still allowed to finish. Wait for
+	// it, however long this machine takes, before asserting that nothing runs.
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if listSize(pool, redisKeyJobsInProgress(ns, wp.workerPoolID, job1)) == 0 && getInt64(pool, redisKeyJobsLock(ns, job1)) == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	_, err := enqueuer.Enqueue(job1, Q{"sleep": sleepTime})
 	assert.Nil(t, err)
 
