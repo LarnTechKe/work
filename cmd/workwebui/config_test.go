@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/LarnTechKe/work/webui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +32,7 @@ workspaces:
     max_active: 10
 `)
 
-	workspaces, err := loadConfig(path)
+	workspaces, _, err := loadConfig(path)
 	require.NoError(t, err)
 	require.Len(t, workspaces, 2)
 
@@ -52,7 +53,7 @@ func TestLoadConfigJSON(t *testing.T) {
 	path := writeConfig(t, "workspaces.json",
 		`{"workspaces":[{"name":"local","redis":":6379","db":1,"namespace":"work"}]}`)
 
-	workspaces, err := loadConfig(path)
+	workspaces, _, err := loadConfig(path)
 	require.NoError(t, err)
 	require.Len(t, workspaces, 1)
 	assert.Equal(t, ":6379", workspaces[0].Addr)
@@ -75,7 +76,7 @@ func TestLoadConfigErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := loadConfig(writeConfig(t, tc.filename, tc.contents))
+			_, _, err := loadConfig(writeConfig(t, tc.filename, tc.contents))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
@@ -83,7 +84,7 @@ func TestLoadConfigErrors(t *testing.T) {
 }
 
 func TestLoadConfigMissingFile(t *testing.T) {
-	_, err := loadConfig(filepath.Join(t.TempDir(), "absent.yaml"))
+	_, _, err := loadConfig(filepath.Join(t.TempDir(), "absent.yaml"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -93,7 +94,7 @@ func TestExampleConfigIsValid(t *testing.T) {
 	t.Setenv("REDIS_PROD_URL", "redis://prod:6379")
 	t.Setenv("REDIS_STAGING_PASSWORD", "hunter2")
 
-	workspaces, err := loadConfig("workspaces.example.yaml")
+	workspaces, _, err := loadConfig("workspaces.example.yaml")
 	require.NoError(t, err)
 	assert.NotEmpty(t, workspaces)
 }
@@ -111,7 +112,7 @@ workspaces:
     password: ${TEST_REDIS_PASSWORD}
 `)
 
-	workspaces, err := loadConfig(path)
+	workspaces, _, err := loadConfig(path)
 	require.NoError(t, err)
 
 	// The secret lives in the environment; the file only references it.
@@ -128,7 +129,7 @@ workspaces:
 `)
 
 	// Expanding to "" would connect with no password, or to the wrong host.
-	_, err := loadConfig(path)
+	_, _, err := loadConfig(path)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "environment variable(s) not set")
 	assert.Contains(t, err.Error(), "TEST_ABSENT_PASSWORD")
@@ -150,12 +151,14 @@ func TestHasInlineCredential(t *testing.T) {
 		contents string
 		want     bool
 	}{
-		"inline password":  {"workspaces:\n  - name: a\n    redis: h:6379\n    password: hunter2\n", true},
-		"password in url":  {"workspaces:\n  - name: a\n    redis: redis://:hunter2@h:6379\n", true},
-		"env password":     {"workspaces:\n  - name: a\n    redis: h:6379\n    password: ${PW}\n", false},
-		"env url":          {"workspaces:\n  - name: a\n    redis: ${URL}\n", false},
-		"no credential":    {"workspaces:\n  - name: a\n    redis: :6379\n", false},
-		"user only in url": {"workspaces:\n  - name: a\n    redis: redis://user@h:6379\n", false},
+		"inline password": {"workspaces:\n  - name: a\n    redis: h:6379\n    password: hunter2\n", true},
+		"password in url": {"workspaces:\n  - name: a\n    redis: redis://:hunter2@h:6379\n", true},
+		"env password":    {"workspaces:\n  - name: a\n    redis: h:6379\n    password: ${PW}\n", false},
+		"env url":         {"workspaces:\n  - name: a\n    redis: ${URL}\n", false},
+		"no credential":   {"workspaces:\n  - name: a\n    redis: :6379\n", false},
+		// redigo sends a lone user part as the password.
+		"lone secret in url":  {"workspaces:\n  - name: a\n    redis: redis://hunter2@h:6379\n", true},
+		"password in tls url": {"workspaces:\n  - name: a\n    redis: rediss://:hunter2@h:6379\n", true},
 	}
 
 	for name, tc := range cases {
@@ -171,4 +174,52 @@ func TestExampleConfigHasNoInlineCredentials(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, hasInlineCredential(string(contents)),
 		"the example config should reference credentials as ${ENV_VAR}")
+}
+
+func TestLoadConfigRestrict(t *testing.T) {
+	path := writeConfig(t, "ws.yaml", "restrict: true\nworkspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err := loadConfig(path)
+	require.NoError(t, err)
+	assert.True(t, options.Restrict)
+
+	path = writeConfig(t, "ws.json", `{"restrict": true, "workspaces": [{"name": "a", "redis": "h:6379"}]}`)
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.True(t, options.Restrict)
+
+	// Off unless asked for, so existing files behave as before.
+	path = writeConfig(t, "plain.yaml", "workspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.False(t, options.Restrict)
+}
+
+// A URL that cannot be parsed must stop startup without its password being
+// printed.
+func TestInvalidRedisURLFailsWithoutLeaking(t *testing.T) {
+	path := writeConfig(t, "ws.yaml", "workspaces:\n  - name: a\n    redis: 'redis://:s3cr et@h:6379'\n")
+	workspaces, options, err := loadConfig(path)
+	require.NoError(t, err)
+
+	_, err = webui.NewServerWithOptions(workspaces, ":0", options)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `workspace "a"`)
+	assert.NotContains(t, err.Error(), "s3cr")
+}
+
+func TestLoadConfigAllowedHosts(t *testing.T) {
+	path := writeConfig(t, "ws.yaml", "allowed_hosts:\n  - localhost\n  - jobs.example.org\nworkspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err := loadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"localhost", "jobs.example.org"}, options.AllowedHosts)
+
+	path = writeConfig(t, "ws.json", `{"allowed_hosts": ["localhost"], "workspaces": [{"name": "a", "redis": "h:6379"}]}`)
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"localhost"}, options.AllowedHosts)
+
+	path = writeConfig(t, "plain.yaml", "workspaces:\n  - name: a\n    redis: h:6379\n")
+	_, options, err = loadConfig(path)
+	require.NoError(t, err)
+	assert.Empty(t, options.AllowedHosts)
 }

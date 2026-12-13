@@ -15,7 +15,14 @@ import (
 // config is the on-disk shape of the workspace list. Both YAML and JSON are
 // accepted; the extension picks the parser.
 type config struct {
-	Workspaces []workspaceConfig `yaml:"workspaces" json:"workspaces"`
+	// Restrict limits every workspace to the (db, namespace) pairs declared
+	// here for its Redis endpoint, instead of every database and namespace
+	// the endpoint holds.
+	Restrict bool `yaml:"restrict" json:"restrict"`
+	// AllowedHosts lists the host names the server answers to; see
+	// webui.Options.AllowedHosts. Empty means any.
+	AllowedHosts []string          `yaml:"allowed_hosts" json:"allowed_hosts"`
+	Workspaces   []workspaceConfig `yaml:"workspaces" json:"workspaces"`
 }
 
 type workspaceConfig struct {
@@ -36,16 +43,16 @@ type workspaceConfig struct {
 }
 
 // loadConfig reads a workspace config file and converts it to the workspaces
-// the web UI serves.
+// the web UI serves, along with the server options the file sets.
 //
 // Credentials should be referenced as ${ENV_VAR} rather than written inline, so
 // the file itself holds no secrets and is safe to commit. Inline values still
 // work for local development, and warnConfigPermissions flags a file that
 // contains one and is readable beyond its owner.
-func loadConfig(path string) ([]webui.Workspace, error) {
+func loadConfig(path string) ([]webui.Workspace, webui.Options, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, webui.Options{}, err
 	}
 
 	var cfg config
@@ -55,14 +62,14 @@ func loadConfig(path string) ([]webui.Workspace, error) {
 	case ".yaml", ".yml":
 		err = yaml.Unmarshal(data, &cfg)
 	default:
-		return nil, fmt.Errorf("unsupported config extension %q, expected .yaml, .yml or .json", ext)
+		return nil, webui.Options{}, fmt.Errorf("unsupported config extension %q, expected .yaml, .yml or .json", ext)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, webui.Options{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 
 	if len(cfg.Workspaces) == 0 {
-		return nil, fmt.Errorf("%s defines no workspaces", path)
+		return nil, webui.Options{}, fmt.Errorf("%s defines no workspaces", path)
 	}
 
 	var missing []string
@@ -70,10 +77,10 @@ func loadConfig(path string) ([]webui.Workspace, error) {
 	workspaces := make([]webui.Workspace, 0, len(cfg.Workspaces))
 	for i, ws := range cfg.Workspaces {
 		if ws.Name == "" {
-			return nil, fmt.Errorf("%s: workspace %d has no name", path, i+1)
+			return nil, webui.Options{}, fmt.Errorf("%s: workspace %d has no name", path, i+1)
 		}
 		if ws.Redis == "" {
-			return nil, fmt.Errorf("%s: workspace %q has no redis address", path, ws.Name)
+			return nil, webui.Options{}, fmt.Errorf("%s: workspace %q has no redis address", path, ws.Name)
 		}
 		if ws.Namespace == "" {
 			ws.Namespace = defaultNamespace
@@ -92,11 +99,11 @@ func loadConfig(path string) ([]webui.Workspace, error) {
 	// Refuse to start on an unset variable. Expanding it to "" would otherwise
 	// mean silently connecting with no password, or to the wrong host.
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("%s: environment variable(s) not set: %s",
+		return nil, webui.Options{}, fmt.Errorf("%s: environment variable(s) not set: %s",
 			path, strings.Join(slices.Compact(slices.Sorted(slices.Values(missing))), ", "))
 	}
 
-	return workspaces, nil
+	return workspaces, webui.Options{Restrict: cfg.Restrict, AllowedHosts: cfg.AllowedHosts}, nil
 }
 
 // expandEnv substitutes ${VAR} and $VAR references from the environment,
@@ -152,9 +159,11 @@ func hasInlineCredential(contents string) bool {
 		if ws.Password != "" && !strings.Contains(ws.Password, "$") {
 			return true
 		}
-		// A password inside a redis:// URL, e.g. redis://:pw@host:6379.
-		if user, _, found := strings.Cut(strings.TrimPrefix(ws.Redis, "redis://"), "@"); found {
-			if strings.Contains(user, ":") && !strings.Contains(user, "$") {
+		// Credentials inside a URL, e.g. redis://:pw@host:6379. A user part
+		// with no colon counts too: redis://pw@host:6379 sends it as the
+		// password.
+		if _, rest, isURL := strings.Cut(ws.Redis, "://"); isURL {
+			if i := strings.LastIndex(rest, "@"); i > 0 && !strings.Contains(rest[:i], "$") {
 				return true
 			}
 		}

@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -277,8 +276,7 @@ func (v *view) requireHandled(jobName string, allowUnknown bool) error {
 
 func (v *view) addPeriodicSchedule(w http.ResponseWriter, r *http.Request) {
 	var req scheduleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		renderBadRequest(w, fmt.Errorf("the request is not valid JSON: %v", err))
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	schedule := req.PeriodicSchedule

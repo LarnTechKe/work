@@ -280,6 +280,8 @@ go run ./cmd/workwebui -redis "redis://:password@host:6379" -ns "my_namespace" -
 | `-database` | `0` | Redis DB the UI opens on; `0` defers to a database named in the URL path (`redis://host:6379/1`) |
 | `-ns` | `work` | Redis namespace the UI opens on |
 | `-listen` | `:5040` | HTTP listen address |
+| `-allowed-hosts` | any | Comma-separated host names the server answers to; see [Limiting the host names the server answers to](#limiting-the-host-names-the-server-answers-to) |
+| `-restrict` | off | Serve only the database and namespace given here (or declared in the config file); see [Restricting what a login can reach](#restricting-what-a-login-can-reach) |
 
 Navigate to `http://localhost:5040/`.
 
@@ -338,10 +340,74 @@ on startup if a config holding an inline credential is readable by users other
 than its owner (`chmod 600` silences it).
 
 Credentials are never exposed by the running server: `/api/contexts` and the
-startup log both report addresses with the password replaced by `redacted`.
+startup log both report addresses with the whole user part replaced by
+`redacted` (redigo reads a lone `redis://secret@host` as the password, so the
+user part is treated as a secret too). An address that cannot be parsed stops
+startup with a message that names the workspace but not the address. When
+Redis cannot be reached, API clients are told only that; the cause is written
+to the server log with credentials removed.
+
+#### Restricting what a login can reach
+
+By default a workspace reaches **every** database and namespace on its Redis
+endpoint: `db` and `namespace` are only where the UI opens. Anyone who can sign
+in to the dashboard can therefore read and change any work namespace that
+shares the Redis server. To limit the dashboard to what you list, set
+`restrict` at the top of the config file:
+
+```yaml
+restrict: true
+workspaces:
+  - name: orders
+    redis: ${REDIS_URL}
+    db: 0
+    namespace: orders
+
+  - name: billing
+    redis: ${REDIS_URL}
+    db: 1
+    namespace: billing
+```
+
+Each workspace is then limited to the (`db`, `namespace`) pairs declared by the
+workspaces on the same Redis endpoint (same host and port). Here both
+workspaces can open `orders` in database 0 and `billing` in database 1, and
+nothing else: any other selection is answered with `403`, and the database and
+namespace pickers list only the declared ones. To expose one more namespace,
+add a workspace entry for it. With the single-workspace flags, `-restrict`
+pins the server to `-database` and `-ns`.
+
+#### Limiting the host names the server answers to
+
+A dashboard that a browser can reach without signing in — one published on
+`localhost`, say — can be attacked through DNS rebinding: a hostile page points
+its own domain at `127.0.0.1` and then talks to the dashboard as if it were the
+same site. Such a page still sends its own domain as the `Host` header, so
+listing the names the dashboard is really reached by shuts it out:
+
+```yaml
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+  - jobs.example.org
+```
+
+or `-allowed-hosts localhost,127.0.0.1`. An entry is a host name for any port,
+or `host:port` for one. When the list is set, every request whose `Host` is not
+on it gets `403`, on every route. If a reverse proxy adds `X-Forwarded-Host`,
+that name must be listed as well as the `Host` the proxy sends. Health checks
+are requests too: a Kubernetes probe addresses the pod by IP unless given a
+`Host` header (`httpGet.httpHeaders`). Unset, the default, any host is
+answered.
+
+Whether or not `restrict` is on, a namespace chosen by a request must be at
+most 128 printable ASCII characters with no spaces and none of `* ? [ ] \`, and
+a database index must be between 0 and 1023. The `namespace` and `db` written
+in the configuration are not subject to these limits.
 
 **Selecting a context from the API.** Every `/api/*` endpoint accepts the
-context as headers or query parameters, so you can curl a specific one:
+context as headers, and `GET` endpoints also as query parameters, so you can
+curl a specific one:
 
 ```bash
 curl 'http://localhost:5040/api/queues' \
@@ -350,8 +416,40 @@ curl 'http://localhost:5040/api/queues' \
 curl 'http://localhost:5040/api/queues?workspace=production&db=2&ns=work'
 ```
 
-Anything you omit falls back to the selected workspace's own defaults. Three
-endpoints back the switcher itself:
+Anything you omit falls back to the selected workspace's own defaults.
+
+**Requests that change something** — every `POST` and `DELETE` — have stricter
+rules, so that a page on another site cannot make a signed-in browser send
+them:
+
+- `X-Work-Workspace` is required (`default` when the server was started with
+  `-redis`/`-ns` rather than a config file). The context is read from the
+  headers only; `workspace`, `db` and `ns` in the query string are ignored.
+- A request with a body must send `Content-Type: application/json`. Bodies are
+  limited to 1 MiB.
+- A browser request must come from the dashboard's own origin: it is refused
+  when `Sec-Fetch-Site` is anything but `same-origin` or `none`, or when
+  `Origin` is not an `http(s)` origin on the request's `Host`.
+
+A request that breaks one of these gets `403` and a JSON `error` saying which.
+A path under `/api/` that is not an endpoint gets a JSON `404`.
+The bundled UI already satisfies all of them; scripts need the two headers:
+
+```bash
+curl -X POST 'http://localhost:5040/api/enqueue' \
+  -H 'X-Work-Workspace: production' -H 'X-Work-Namespace: work' \
+  -H 'Content-Type: application/json' \
+  -d '{"job_name": "send_email", "args": {"to": "a@example.com"}}'
+
+curl -X POST 'http://localhost:5040/api/retry_all_dead_jobs' \
+  -H 'X-Work-Workspace: production'
+```
+
+Behind a reverse proxy, keep the original `Host` header (nginx:
+`proxy_set_header Host $host;`) or pass it as `X-Forwarded-Host`; otherwise
+the `Origin` check refuses the UI's own requests.
+
+Three endpoints back the switcher itself:
 
 | Endpoint | Returns |
 | --- | --- |
@@ -361,9 +459,21 @@ endpoints back the switcher itself:
 
 **Embedding.** `webui.NewServer(namespace, pool, hostPort)` is unchanged and
 still serves a single workspace. To serve several from your own program, use
-`webui.NewServerWithWorkspaces([]webui.Workspace{...}, hostPort)`. A workspace
-built from a caller-supplied `*redis.Pool` is pinned to that pool's database,
-and the UI disables its database picker accordingly.
+`webui.NewServerWithWorkspaces([]webui.Workspace{...}, hostPort)`, or
+`webui.NewServerWithOptions(workspaces, hostPort, webui.Options{Restrict: true})`
+for the restriction described above. A workspace built from a caller-supplied
+`*redis.Pool` is pinned to that pool's database, and the UI disables its
+database picker accordingly.
+
+The server sets `X-Content-Type-Options`, `X-Frame-Options: DENY`,
+`Referrer-Policy` and a `Content-Security-Policy` that only allows its own
+scripts, styles and fonts, so the dashboard cannot be framed by another site.
+
+Each Redis pool holds up to `max_active` connections (default 10) and admits
+half that many requests at a time. A request that cannot get a place within 10
+seconds, or finds the pool exhausted, is answered `503` with `Retry-After`
+rather than left waiting. Connections time out after 30 seconds without a
+reply.
 
 #### Linking to a context
 

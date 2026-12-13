@@ -43,7 +43,7 @@ func TestNewRegistryValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := newRegistry(tc.workspaces)
+			_, err := newRegistry(tc.workspaces, false)
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -55,7 +55,7 @@ func TestNewRegistryValidation(t *testing.T) {
 }
 
 func TestRegistryResolveDefaults(t *testing.T) {
-	r, err := newRegistry(testWorkspaces())
+	r, err := newRegistry(testWorkspaces(), false)
 	require.NoError(t, err)
 
 	// An empty selection lands on the first workspace's own defaults.
@@ -91,13 +91,12 @@ func TestRegistryDefaultsToDatabaseInURL(t *testing.T) {
 		{"explicit db wins over url path", "redis://host:6379/1", 4, 4},
 		{"url without path", "redis://host:6379", 0, 0},
 		{"url with bare slash", "redis://host:6379/", 0, 0},
-		{"non-numeric path is ignored", "redis://host:6379/abc", 0, 0},
 		{"plain host:port", "host:6379", 0, 0},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := newRegistry([]Workspace{{Name: "a", Addr: tc.addr, DB: tc.db, Namespace: "work"}})
+			r, err := newRegistry([]Workspace{{Name: "a", Addr: tc.addr, DB: tc.db, Namespace: "work"}}, false)
 			require.NoError(t, err)
 
 			v, err := r.resolve("", -1, "")
@@ -108,7 +107,7 @@ func TestRegistryDefaultsToDatabaseInURL(t *testing.T) {
 }
 
 func TestRegistryResolveUnknownWorkspace(t *testing.T) {
-	r, err := newRegistry(testWorkspaces())
+	r, err := newRegistry(testWorkspaces(), false)
 	require.NoError(t, err)
 
 	_, err = r.resolve("nope", -1, "")
@@ -117,7 +116,7 @@ func TestRegistryResolveUnknownWorkspace(t *testing.T) {
 }
 
 func TestRegistryCachesViewsAndPools(t *testing.T) {
-	r, err := newRegistry(testWorkspaces())
+	r, err := newRegistry(testWorkspaces(), false)
 	require.NoError(t, err)
 
 	first, err := r.resolve("prod", 2, "ns")
@@ -138,7 +137,7 @@ func TestRegistryCachesViewsAndPools(t *testing.T) {
 
 func TestRegistrySuppliedPoolIsPinnedToItsDatabase(t *testing.T) {
 	pool := &redis.Pool{}
-	r, err := newRegistry([]Workspace{{Name: "embedded", Pool: pool, DB: 0, Namespace: "work"}})
+	r, err := newRegistry([]Workspace{{Name: "embedded", Pool: pool, DB: 0, Namespace: "work"}}, false)
 	require.NoError(t, err)
 
 	v, err := r.resolve("embedded", 0, "work")
@@ -231,7 +230,7 @@ func TestContextsEndpoint(t *testing.T) {
 
 	// Configuration order is preserved: the UI opens on the first workspace.
 	assert.Equal(t, "prod", resp.Workspaces[0].Name)
-	assert.Equal(t, "redis://user:redacted@prod:6379", resp.Workspaces[0].Address)
+	assert.Equal(t, "redis://redacted@prod:6379", resp.Workspaces[0].Address)
 	assert.True(t, resp.Workspaces[0].DBSwitchable)
 
 	assert.Equal(t, 3, resp.Workspaces[1].DB)
@@ -255,13 +254,25 @@ func TestRedactAddr(t *testing.T) {
 		"prod:6379":                       "prod:6379",
 		":6379":                           ":6379",
 		"redis://prod:6379":               "redis://prod:6379",
-		"redis://:hunter2@prod:6379":      "redis://:redacted@prod:6379",
-		"rediss://user:hunter2@prod:6379": "rediss://user:redacted@prod:6379",
-		"redis://user@prod:6379":          "redis://user@prod:6379",
+		"redis://prod:6379/2":             "redis://prod:6379/2",
+		"redis://:hunter2@prod:6379":      "redis://redacted@prod:6379",
+		"rediss://user:hunter2@prod:6379": "rediss://redacted@prod:6379",
+		// redigo sends a lone user part as the password.
+		"redis://hunter2@prod:6379":   "redis://redacted@prod:6379",
+		"redis://hunter2@prod:6379/3": "redis://redacted@prod:6379/3",
+		// Not parseable as URLs: an unescaped space, and a bad escape.
+		"redis://:hun ter2@prod:6379":   "redis://redacted@prod:6379",
+		"redis://:hun%zzter2@prod:6379": "redis://redacted@prod:6379",
+		"redis://hun ter2":              "redis://(unparseable)",
+		"hunter2@prod:6379":             "redacted@prod:6379",
 	}
 
 	for addr, want := range cases {
-		assert.Equal(t, want, RedactAddress(addr), addr)
+		got := RedactAddress(addr)
+		assert.Equal(t, want, got, addr)
+		if addr != "redis://hun ter2" {
+			assert.NotContains(t, got, "ter2", addr)
+		}
 	}
 }
 
