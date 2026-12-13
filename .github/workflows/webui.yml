@@ -4,6 +4,16 @@ on:
   push:
     branches:
       - "master"
+  # On a pull request the image is built but nothing is pushed or released.
+  pull_request:
+    branches:
+      - "master"
+
+# One publish at a time, in order, so two merges close together cannot race
+# for the same tag. A queued run is never cancelled.
+concurrency:
+  group: webui-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 # Nothing by default; each job asks for what it needs.
 permissions: {}
@@ -22,10 +32,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@be3c94b385c4f180051c996d336f57a34c397495 # v3
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
 
@@ -33,39 +43,40 @@ jobs:
         run: go build -v ./...
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@2b82ce82d56a2a04d2637cd93a637ae1b359c0a7 # v2
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@885d1462b80bc1c1c7f0b00334ad271f09369c55 # v2
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc # v2
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set env
-        run: echo "NOW=$(date +'%Y.%m.%d.%H.%M')" >> $GITHUB_ENV
+        run: echo "NOW=$(date -u +'%Y.%m.%d.%H.%M.%S')" >> $GITHUB_ENV
 
-      - name: Build and push
+      - name: Build image
+        run: docker build -t work-webui:build -f Dockerfile .
+
+      - name: Push image
+        if: github.event_name == 'push'
         run: |
-          docker build \
-          -t ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:v${{ env.NOW }} \
-          -t ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:latest \
-          -f Dockerfile .
+          docker tag work-webui:build ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:v${{ env.NOW }}
+          docker tag work-webui:build ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:latest
           docker push ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:v${{ env.NOW }}
           docker push ${{ secrets.DOCKERHUB_USERNAME }}/work-webui:latest
 
+      # The release tag names the commit the image was built from.
       - name: Create Release
-        id: create_release
-        uses: actions/create-release@0cb9c9b65d5d1901c1f53e5e66eaf4afd303e70e # v1
+        if: github.event_name == 'push'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: v${{ env.NOW }}
-          release_name: Release v${{ env.NOW }}
-          body: |
-            Changes in this Release
-            - WebUI Deployment
-          draft: false
-          prerelease: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${NOW}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Release v${NOW}" \
+            --notes "WebUI image larntechgeeks/work-webui:v${NOW}"

@@ -6,3 +6,19 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # One pull request for all action updates, not one per action.
+    groups:
+      actions:
+        patterns: ["*"]
+  # Build tools and libraries of the dashboard frontend.
+  - package-ecosystem: npm
+    directory: /webui/frontend
+    schedule:
+      interval: monthly
+    groups:
+      frontend:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
