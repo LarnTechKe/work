@@ -14,7 +14,7 @@ Go modules compiled into the workwebui binary
 From go.mod, limited to what cmd/workwebui imports.
 
 ------------------------------------------------------------------------------
-github.com/gomodule/redigo v1.9.2
+github.com/gomodule/redigo v1.9.3
 ------------------------------------------------------------------------------
 
 Apache License
@@ -521,7 +521,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-@tanstack/query-core 5.90.20 (MIT)
+@tanstack/query-core 5.108.7 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -547,7 +547,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-@tanstack/react-query 5.90.21 (MIT)
+@tanstack/react-query 5.108.7 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -573,7 +573,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-@types/react 19.2.14 (MIT)
+@types/react 19.3.3 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -651,7 +651,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-react 19.2.4 (MIT)
+react 19.3.1 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -677,7 +677,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-react-dom 19.2.4 (MIT)
+react-dom 19.3.1 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -759,7 +759,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-scheduler 0.27.0 (MIT)
+scheduler 0.28.0 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License

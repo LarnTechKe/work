@@ -18,6 +18,12 @@ updates:
     groups:
       frontend:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
+    # A new major version of a build tool (Tailwind, Vite, TypeScript) is a
+    # migration with visual checks, done by hand, not a routine bump.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gomod
     directory: /
     schedule:
