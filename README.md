@@ -493,7 +493,7 @@ The published image is `larntechgeeks/work-webui`. For a single namespace the
 flags are enough:
 
 ```bash
-docker run -p 5040:5040 larntechgeeks/work-webui \
+docker run -p 127.0.0.1:5040:5040 larntechgeeks/work-webui \
   -redis "redis://:password@host:6379/1" \
   -ns "my_namespace"
 ```
@@ -502,7 +502,7 @@ For several workspaces, mount a config file and pass its credentials as
 environment variables:
 
 ```bash
-docker run -p 5040:5040 \
+docker run -p 127.0.0.1:5040:5040 \
   -e REDIS_URL='redis://:password@host:6379/1' \
   -v "$PWD/workspaces.yaml:/etc/workwebui/workspaces.yaml:ro" \
   larntechgeeks/work-webui -config /etc/workwebui/workspaces.yaml
@@ -524,6 +524,12 @@ Add `--profile demo` to start a throwaway Redis alongside (set
 copy instead of the published image. The root
 [docker-compose.yml](docker-compose.yml) remains as the single-namespace,
 flags-only variant.
+
+Both compose files publish the UI on `127.0.0.1` only, because it has no login
+of its own. For remote access, tunnel to it or put a reverse proxy that
+authenticates users in front; `WEBUI_BIND=0.0.0.0` publishes it on every
+interface. The image runs as an unprivileged user (`65534`), so a mounted
+`workspaces.yaml` must be readable by that user.
 
 ### On Kubernetes
 
